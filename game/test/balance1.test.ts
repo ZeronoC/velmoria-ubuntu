@@ -1,0 +1,2 @@
+import { balance } from './balance.ts';
+balance(0);
