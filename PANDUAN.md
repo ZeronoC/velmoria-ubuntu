@@ -89,6 +89,14 @@ Lalu buka `http://alamat-ubuntu:3000`. Pada VPS, buka juga port 3000 di panel pe
 
 **Memperbarui game di Ubuntu:** ulangi langkah 2 dan 3. Akun dan progres pemain tidak tertimpa karena tidak ikut di dalam paket.
 
+**Bila pemasangan pustaka bermasalah** (misalnya internet terputus di tengah jalan), pasang ulang dari awal. Akun pemain tidak terpengaruh:
+
+```bash
+cd ~/velmoria
+rm -rf game/node_modules
+bash velmoria.sh pasang
+```
+
 ### Dibuka untuk umum lewat internet
 
 Pakai HTTPS supaya password pemain tidak terkirim terbuka. Cara termudah dengan [Caddy](https://caddyserver.com/docs/install) dan sebuah domain. Isi `/etc/caddy/Caddyfile`:

@@ -34,7 +34,7 @@ function siap() {
   writeFileSync(cap, ini);
   if (!existsSync(DIST)) build();
 }
-function build() { console.log('Menyusun game...'); if (!npm('run build')) gagal('Gagal menyusun game. Rinciannya ada di atas.'); }
+function build() { console.log('Menyusun game...'); if (!npm('run build')) gagal(`Gagal menyusun game. Rinciannya ada di atas.${existsSync(DIST) ? ' Hasil build sebelumnya tetap dipakai.' : ''}`); }
 
 async function start() {
   if (await sehat()) { console.log('Velmoria sudah berjalan di latar belakang.'); return alamat(); }
@@ -97,7 +97,7 @@ async function copot() {
 /** Satu berkas untuk dipindahkan ke Ubuntu: kode, hasil build, dan data konsep yang dibaca server. Tanpa akun pemain dan tanpa .env. */
 function paket() {
   siap(); const keluar = path.join(AKAR, 'velmoria-ubuntu.tar.gz'), tar = WIN ? path.join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar';
-  const r = spawnSync(tar, ['-czf', keluar, '--exclude=game/node_modules', '--exclude=game/data', '--exclude=game/.env', 'velmoria.sh', 'PANDUAN.md', 'karakter/data_karakter.json', 'maps/data_maps.json', 'game'], { cwd: AKAR, stdio: 'inherit' });
+  const r = spawnSync(tar, ['-czf', keluar, '--exclude=game/node_modules', '--exclude=game/data', '--exclude=game/dist-baru', '--exclude=game/dist-lama', '--exclude=game/.env', 'velmoria.sh', 'PANDUAN.md', 'karakter/data_karakter.json', 'maps/data_maps.json', 'game'], { cwd: AKAR, stdio: 'inherit' });
   if (r.status !== 0) gagal('Gagal membuat paket.'); console.log(`Paket siap: ${path.resolve(keluar)} (${(statSync(keluar).size / 1e6).toFixed(1)} MB)`);
 }
 
