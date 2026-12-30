@@ -1,5 +1,19 @@
+# Akun pemain, kunci login, dan pengaturan rahasia: jangan pernah diunggah
+game/data/
+.env
+.env.*
+*.db
+*.db-shm
+*.db-wal
+jwt.secret
+
+# Bisa dibuat ulang
+node_modules/
+game/dist/
+game/dist-baru/
+game/dist-lama/
 velmoria-ubuntu.tar.gz
-*.tar.gz
+velmoria.zip
+*.log
+.claude/
 baru/
-.DS_Store
-Thumbs.db

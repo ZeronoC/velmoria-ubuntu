@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <title>Akademi Sihir Velmoria — Desain 10 Karakter 3 Sisi & Studio Kustomisasi 3D</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-crest">✦</div>
+      <div>
+        <h1>Akademi Sihir Velmoria</h1>
+        <p>Desain 10 Karakter (3 Sisi) &amp; Studio Kustomisasi Modular Anime Fantasy × Harry Potter</p>
+      </div>
+    </div>
+
+    <nav class="nav-tabs">
+      <button class="tab-btn active" data-tab="galeri">Galeri 10 Karakter (3 Sisi)</button>
+      <button class="tab-btn" data-tab="studio">Studio Kustomisasi 3D</button>
+    </nav>
+  </header>
+
+  <!-- TAB 1: GALERI 10 KARAKTER 3 SISI + LEMBAR KUSTOMISASI -->
+  <main id="tab-galeri" class="page-section active">
+    <div class="gallery-intro">
+      <div>
+        <h2>10 Desain Karakter Utama — Tampilan 3 Sisi (Depan, Samping, Belakang)</h2>
+        <p>Klik gambar untuk memperbesar HD, atau klik <strong>Modifikasi di Studio 3D</strong> untuk mengubah gaya rambut, bentuk muka, pakaian/zirah, jubah, sepatu, topi, dan tongkat sihirnya.</p>
+      </div>
+      <div class="filter-bar" id="house-filters"></div>
+    </div>
+
+    <section class="char-grid" id="char-gallery-grid"></section>
+
+    <section class="modular-sheets">
+      <h3>Lembar Referensi Bagian Kustomisasi Modular</h3>
+      <div class="sheet-grid" id="modular-sheet-grid"></div>
+    </section>
+  </main>
+
+  <!-- TAB 2: STUDIO KUSTOMISASI 3D INTERAKTIF -->
+  <main id="tab-studio" class="page-section">
+    <div class="studio-layout">
+      <div>
+        <div class="viewport-card">
+          <div class="viewport-toolbar">
+            <div class="btn-group">
+              <button class="pill-btn active" id="mode-3side">3 Sisi Sekaligus</button>
+              <button class="pill-btn" id="mode-360">Putar 360°</button>
+              <button class="pill-btn" id="snap-front">Depan</button>
+              <button class="pill-btn" id="snap-side">Samping</button>
+              <button class="pill-btn" id="snap-back">Belakang</button>
+              <button class="pill-btn" id="toggle-spin">Auto-Putar</button>
+            </div>
+            <div class="btn-group">
+              <span style="font-size:0.75rem;color:#94a3b8;align-self:center;margin-right:4px;">Grafik:</span>
+              <button class="pill-btn gfx-btn" data-gfx="ringan">Ringan</button>
+              <button class="pill-btn gfx-btn active" data-gfx="sedang">Sedang</button>
+              <button class="pill-btn gfx-btn" data-gfx="tinggi">Tinggi</button>
+            </div>
+          </div>
+
+          <div class="canvas-wrap" id="three-container">
+            <div class="viewport-hint" id="viewport-hint">Tampilan 3 Sisi Sinkron (Depan • Samping • Belakang) — Setiap ubahan langsung terlihat dari 3 arah</div>
+            <div class="three-side-labels" id="three-side-labels">
+              <div><span class="side-tag">DEPAN</span></div>
+              <div><span class="side-tag">SAMPING</span></div>
+              <div><span class="side-tag">BELAKANG</span></div>
+            </div>
+          </div>
+
+          <div class="stats-bar">
+            <div class="stat-chips" id="live-stats"></div>
+            <div class="btn-group">
+              <button class="pill-btn" id="btn-default-uniform">Reset Seragam Default</button>
+              <button class="pill-btn" id="btn-randomize">Acak Gaya</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="preset-strip">
+          <div class="preset-header">
+            <h3>Muat Cepat dari 10 Karakter Akademi Sihir Velmoria</h3>
+            <span style="font-size:0.75rem;color:#94a3b8;">Klik karakter untuk memuat preset lalu ubah sesuai keinginan</span>
+          </div>
+          <div class="preset-grid" id="preset-grid"></div>
+        </div>
+      </div>
+
+      <!-- Panel Kustomisasi -->
+      <aside class="controls-panel">
+        <div class="ctrl-tabs">
+          <button class="ctrl-tab active" data-pane="wajah">Rambut &amp; Muka</button>
+          <button class="ctrl-tab" data-pane="pakaian">Baju &amp; Zirah</button>
+          <button class="ctrl-tab" data-pane="jubah">Jubah &amp; Sepatu</button>
+          <button class="ctrl-tab" data-pane="sihir">Topi &amp; Tongkat</button>
+        </div>
+
+        <!-- Pane 1: Rambut & Wajah -->
+        <div class="ctrl-pane active" id="pane-wajah">
+          <div class="field-group">
+            <label>Asrama / Warna Aksen</label>
+            <div class="option-grid" id="opt-asrama"></div>
+          </div>
+          <div class="field-group">
+            <label>Gaya Rambut Anime (10 Model)</label>
+            <div class="option-grid" id="opt-gayaRambut"></div>
+          </div>
+          <div class="field-group">
+            <label>Warna Rambut</label>
+            <div class="swatch-row" id="opt-warnaRambut"></div>
+          </div>
+          <div class="field-group">
+            <label>Bentuk Muka</label>
+            <div class="option-grid" id="opt-bentukMuka"></div>
+          </div>
+          <div class="field-group">
+            <label>Gaya Mata Anime</label>
+            <div class="option-grid" id="opt-gayaMata"></div>
+          </div>
+          <div class="field-group">
+            <label>Warna Mata</label>
+            <div class="swatch-row" id="opt-warnaMata"></div>
+          </div>
+          <div class="field-group">
+            <label>Warna Kulit</label>
+            <div class="swatch-row" id="opt-warnaKulit"></div>
+          </div>
+          <div class="field-group">
+            <label>Aksesoris Muka</label>
+            <div class="option-grid" id="opt-aksesorisMuka"></div>
+          </div>
+        </div>
+
+        <!-- Pane 2: Pakaian & Zirah -->
+        <div class="ctrl-pane" id="pane-pakaian">
+          <div class="field-group">
+            <label>Seragam Default &amp; Zirah Pelindung (8 Model)</label>
+            <div class="option-grid single" id="opt-pakaian"></div>
+          </div>
+        </div>
+
+        <!-- Pane 3: Jubah & Sepatu -->
+        <div class="ctrl-pane" id="pane-jubah">
+          <div class="field-group">
+            <label>Model Jubah / Mantel Belakang (7 Model)</label>
+            <div class="option-grid single" id="opt-jubah"></div>
+          </div>
+          <div class="field-group">
+            <label>Model Sepatu / Bot Penyihir (6 Model)</label>
+            <div class="option-grid single" id="opt-sepatu"></div>
+          </div>
+        </div>
+
+        <!-- Pane 4: Topi & Tongkat Sihir -->
+        <div class="ctrl-pane" id="pane-sihir">
+          <div class="field-group">
+            <label>Topi &amp; Hiasan Kepala (5 Model)</label>
+            <div class="option-grid single" id="opt-topi"></div>
+          </div>
+          <div class="field-group">
+            <label>Tongkat Sihir &amp; Efek Cahaya (8 Model)</label>
+            <div class="option-grid single" id="opt-tongkat"></div>
+          </div>
+        </div>
+
+        <div class="action-row">
+          <button class="primary-btn" id="btn-export-json">Salin JSON Kustom</button>
+          <button class="secondary-btn" id="btn-download-json">Unduh Preset (.json)</button>
+        </div>
+      </aside>
+    </div>
+  </main>
+
+  <!-- Lightbox HD -->
+  <div class="lightbox" id="lightbox">
+    <button class="lightbox-close" id="lightbox-close" aria-label="Tutup">✕</button>
+    <img id="lightbox-img" src="" alt="Preview 3 Sisi" />
+    <div class="lightbox-caption" id="lightbox-caption"></div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+  <script src="./data_karakter.js"></script>
+  <script src="./studio3d.js"></script>
+</body>
+</html>

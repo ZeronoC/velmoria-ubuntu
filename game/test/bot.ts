@@ -4,14 +4,17 @@ export const db = await import('../server/db.ts');
 const { createGuest } = db;
 export const { Party } = await import('../server/party.ts');
 const { Player } = await import('../server/player.ts');
+export const { World } = await import('../server/world.ts');
 const { inZone } = await import('../shared/enemies.ts');
 export const { collide, EXPEDITIONS, MAPS, blocked } = await import('../shared/maps.ts');
 const { normalize } = await import('../shared/gesture.ts');
 const { SPELLS } = await import('../shared/spells.ts');
 import type { SpellId } from '../shared/spells.ts';
 import type { Zone } from '../shared/enemies.ts';
+import type { MapId } from '../shared/maps.ts';
+import type { Mode } from '../shared/protocol.ts';
 
-type P = InstanceType<typeof Player>; type W = InstanceType<typeof Party>['world'];
+export type P = InstanceType<typeof Player>; export type W = InstanceType<typeof World>;
 export const io = { to: () => ({ emit() {}, volatile: { emit() {} } }) } as never;
 export const V: [number, number][] = [[0, 0], [0.5, 1], [1, 0]];
 export function mk(house = 'pyrendor', over: object = {}): P {
@@ -22,21 +25,30 @@ export function mk(house = 'pyrendor', over: object = {}): P {
   (pl as any).log = log;
   return pl;
 }
+/** Tim berisi pemain-pemain ini; yang pertama jadi ketua. */
+export function tim(...ps: P[]) { const t = new Party(io, ps[0]); for (const p of ps.slice(1)) t.add(p); return t; }
+/** Langsung masuk ke satu laga tanpa lewat undangan. Di arena posisi genap melawan ganjil. */
+export function laga(map: MapId, mode: Mode, ps: P[]): W {
+  const w = new World(io, map, mode); if (mode === 'pvp') w.tim = [0, 1].map(t => ps.filter((_, i) => i % 2 === t));
+  for (const p of ps) { if (!p.party) new Party(io, p); w.masuk(p, null, false); }
+  w.mulai(); for (const p of ps) p.loadTill = 0; return w;
+}
+export const jalan = (w: W, detik: number) => { for (let i = 0; i < detik * 20; i++) w.step(0.05); };
 export const got = (p: P, ev: string) => ((p as any).log as [string, any][]).filter(l => l[0] === ev).map(l => l[1]);
 export const give = (p: P, s: SpellId[]) => { for (const x of s) { p.p.spells.push(x); p.p.gestures[x] = [normalize(V)]; } };
 
 /** Bot: jaga jarak, hindari zona merah dengan reaksi 0,35 detik, rapal mantra yang siap. */
-export function play(party: InstanceType<typeof Party>, maxT: number) {
-  const w: W = party.world, seen = new Map<Zone, number>();
-  while (w.t < maxT && !(w.over && party.members.every(p => got(p, 'result').length))) {
+export function play(w: W, maxT: number) {
+  const seen = new Map<Zone, number>();
+  while (w.t < maxT && !(w.over && w.members.every(p => got(p, 'result').length))) {
     const zones = w.enemies.flatMap(e => e.zones);
     for (const z of zones) if (!seen.has(z)) seen.set(z, w.t);
-    for (const p of party.members) {
+    for (const p of w.members) {
       const s = p.s; if (s.down) continue;
       const e = [...w.enemies].sort((a, b) => Math.hypot(a.x - s.x, a.z - s.z) - Math.hypot(b.x - s.x, b.z - s.z))[0];
       const danger = zones.filter(z => w.t - seen.get(z)! > 0.35 && inZone(z, s.x, s.z, 0.6));
       let best = [s.x, s.z], score = -1e9;
-      const down = party.members.find(o => o.s.down);
+      const down = w.members.find(o => o.s.down);
       for (let a = 0; a < 12; a++) {
         const [x, z] = collide(MAPS[w.map], s.x + Math.sin(a * 0.52) * 0.3, s.z + Math.cos(a * 0.52) * 0.3, 0.4);
         let v = danger.length ? -danger.filter(q => inZone(q, s.x + Math.sin(a * 0.52) * 2.2, s.z + Math.cos(a * 0.52) * 2.2, 0.6)).length * 50 : 0;
@@ -56,7 +68,7 @@ export function play(party: InstanceType<typeof Party>, maxT: number) {
         if (s.hp < s.maxHp * 0.4 && p.p.items.crimson_elixir > 0) w.useItem(p, 0, null);
       }
     }
-    party.step(0.05);
+    w.step(0.05);
   }
   return w;
 }
@@ -74,13 +86,10 @@ export function trial(i: number, n: number, N: number) {
   for (let r = 0; r < N; r++) {
     const [level, eq, sp] = TIER[i], hs = ['pyrendor', 'vesperyn', 'aetheris', 'alderhart'];
     const ps = Array.from({ length: n }, (_, k) => { const p = mk(hs[k], { level, cleared: i }); Object.assign(p.p.equip, eq); give(p, sp); return p; });
-    const party = new Party(io, ps[0], '06_common_room');
-    ps.slice(1).forEach(p => party.add(p));
-    party.travel(EXPEDITIONS[i], 'coop');
-    for (const p of ps) p.loadTill = 0;
-    play(party, 420);
+    const party = tim(...ps), w = laga(EXPEDITIONS[i], 'coop', ps);
+    play(w, 420);
     const res = got(ps[0], 'result')[0];
-    if (res?.win) { wins++; time += party.world.t; } else { const e = party.world.enemies.find(x => x.def.boss); lostAt.push(e ? party.world.stage.wave + 1 - e.hp / e.maxHp : party.world.stage.wave); }
+    if (res?.win) { wins++; time += w.t; } else { const e = w.enemies.find(x => x.def.boss); lostAt.push(e ? w.stage.wave + 1 - e.hp / e.maxHp : w.stage.wave); }
     runs.push({ res, ps });
     party.close();
   }

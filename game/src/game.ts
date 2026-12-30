@@ -3,7 +3,7 @@ import { HOUSES, type Equip, type HouseId, type Look } from '../shared/data.ts';
 import { ENEMIES } from '../shared/enemies.ts';
 import { bestScore, normalize, PERFECT_MS, PERFECT_SCORE, recognize, TOLERANCE, type Pt } from '../shared/gesture.ts';
 import { collide, DUMMIES, MAPS, MENTOR_POS, type Interact, type MapId } from '../shared/maps.ts';
-import { F, type GameEvent, type Snap, type StageDTO, type WorldDTO } from '../shared/protocol.ts';
+import { F, type ChatDTO, type GameEvent, type Snap, type StageDTO, type WargaDTO, type WorldDTO } from '../shared/protocol.ts';
 import { DASH_DIST, DASH_TIME, MOVE_SPEED, QUICK_CHAT, SPELLS, STIKER, TARGET_RANGE, type ItemId, type SpellId } from '../shared/spells.ts';
 import { buzz, music, sfx, tegang, type Sfx } from './audio.ts';
 import { Input, thin } from './input.ts';
@@ -11,16 +11,30 @@ import { send, sendFast } from './net.ts';
 import { Engine } from './render/engine.ts';
 import { gfx } from './render/kit.ts';
 import { ikon, perisai } from './icons.ts';
+import { modelSiap } from './render/model.ts';
 import { buildMonster, NPC, presetRig } from './render/monsters.ts';
+import { Khalayak } from './render/ringkas.ts';
 import { blob, dropMesh, projectile, shieldMesh, Vfx } from './render/vfx.ts';
 import { buildWizard, type Rig, type RigState } from './render/wizard.ts';
-import { emit, houseId, on, S } from './store.ts';
+import { emit, houseId, on, rekan, S } from './store.ts';
 
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const div = (cls: string, html = '') => { const d = document.createElement('div'); d.className = cls; d.innerHTML = html; return d; };
 interface Unit { rig: Rig; key: string; x: number; z: number; yaw: number; speed: number; st: RigState; hp: number; maxHp: number; fl: number; flashT: number; blob?: THREE.Object3D }
-export interface PUnit extends Unit { id: string; mp: number; rev: number; shield: THREE.Mesh; ward: THREE.Mesh; plate: HTMLElement; say: HTMLElement; sayT: number; house: HouseId; seen: number }
+export interface PUnit extends Unit {
+  id: string; mp: number; rev: number; shield: THREE.Mesh | null; ward: THREE.Mesh | null; plate: HTMLElement; say: HTMLElement; sayT: number; house: HouseId;
+  /** Letaknya sudah diketahui; sebelum itu tidak digambar. */
+  ada: boolean;
+  /** Karakter rakitan penuh. `rig` menunjuk ke sini, atau ke sosok ringkas kalau orangnya jauh. */
+  penuh: Rig | null; jarak: number; papan: string; ket: string; pudar: number;
+  /** Lewat persis di depan kamera; disembunyikan supaya tidak menutupi layar. */
+  halang: boolean;
+}
 export interface EUnit extends Unit { id: number; type: string; bar: HTMLElement; born: number; dead: number; state: number; seen: number; sx: number; sz: number; hpT: number }
+
+/** Banyaknya karakter yang digambar penuh di tempat ramai, termasuk diri sendiri. Sisanya sosok ringkas. */
+const PENUH = { ringan: 4, sedang: 6, tinggi: 10 };
+const AURA = [['shield', F.shield, '#8fd3ff', 1], ['ward', F.ward, '#ffc94d', 0.82]] as const;
 
 export class Game {
   eng: Engine; vfx: Vfx; input: Input; lab = document.getElementById('label')!;
@@ -29,13 +43,14 @@ export class Game {
   drops = new Map<number, { id: number; item: ItemId; x: number; z: number; g: THREE.Group; spin(t: number): void }>();
   npcs: { rig: Rig; x: number; z: number; yaw: number; name: HTMLElement }[] = []; tokoh: Rig[] = [];
   snaps: Snap[] = []; rt = 0; ready = false; seq = 0; map: MapId = '00a_mansion_gerbang'; stage: StageDTO | null = null;
-  target: EUnit | PUnit | null = null; lock = false; near: Interact | null = null; panel = false; cine: 'judul' | 'cermin' | 'pintu' | 'bicara' | 'podium' | null = 'judul'; lawan: { x: number; z: number; yaw: number } | null = null; menang = false; kepala = false; tertutup = false; tutup = { x: 0, y: 0 }; preview: Rig | null = null; pvYaw = 0;
+  target: EUnit | PUnit | null = null; lock = false; near: Interact | null = null; /** Pemain terdekat yang bisa disapa. */ orang: PUnit | null = null; panel = false; cine: 'judul' | 'cermin' | 'pintu' | 'bicara' | 'podium' | null = 'judul'; lawan: { x: number; z: number; yaw: number } | null = null; menang = false; kepala = false; tertutup = false; tutup = { x: 0, y: 0 }; preview: Rig | null = null; pvYaw = 0;
   clock = performance.now(); t = 0; mvAt = 0; frame = 0; camIdle = 9; stepD = 0; colors: string[] = []; colI = 0; mode: string = ''; marker: THREE.Mesh | null = null; tanda = div('tanda'); markAt: [number, number] | null = null; saran: [number, number] | null = null; loadId = 0;
+  khalayak: Khalayak | null = null; /** Petarung yang sedang diikuti kamera penonton. */ ikuti: string | null = null; /** Laga sudah selesai, tinggal menunggu dipulangkan. */ usai = false; private aturT = 0; private naikT = 0;
 
   constructor(canvas: HTMLCanvasElement) {
     this.eng = new Engine(canvas); this.eng.setMode(S.set.mode ?? 'sedang'); this.vfx = new Vfx(this.eng);
     this.input = new Input(document.getElementById('area')!, {
-      strokeStart: () => emit('gores', null), strokeMove: p => emit('gores', p), strokeEnd: (p, ms) => this.stroke(p, ms),
+      strokeStart: () => emit('gores', null), strokeMove: p => emit('gores', p), strokeEnd: (p, ms) => { if (p.length && ms < 350 && S.world?.mode === 'hub' && Math.hypot(p[p.length - 1][0] - p[0][0], p[p.length - 1][1] - p[0][1]) < 9) this.tap(...p[0]); this.stroke(p, ms); },
       look: (dx, dy) => { const k = 0.0052 * S.set.sens; this.eng.yaw -= dx * k; this.eng.pitch = Math.max(-0.12, Math.min(1.25, this.eng.pitch + dy * k * 0.8)); this.camIdle = 0; },
       zoom: d => { this.eng.dist = Math.max(3.4, Math.min(13, this.eng.dist + d)); }, key: k => emit('tombol', k), tap: (x, y) => this.tap(x, y),
     });
@@ -44,9 +59,11 @@ export class Game {
     on('sorotkepala', b => { this.kepala = b; });
     this.camDist(); addEventListener('resize', () => this.eng.resize());
     on('world', d => this.load(d)); on('s', s => this.snap(s)); on('ev', d => { if (this.ready && d.q === this.seq) for (const e of d.e as GameEvent[]) this.event(e); });
-    on('pos', ([x, z, y]: number[]) => { const d = Math.hypot(x - this.me.x, z - this.me.z); if (d > 0.05) { this.me.x = x; this.me.z = z; } if (d > 3) { this.me.yaw = y; this.eng.yaw = y; this.eng.follow(x, z, 0.016, true); } });
-    on('party', d => { S.party = d; this.syncParty(); }); on('cds', c => { const n = performance.now(); S.cds = Object.fromEntries(Object.entries(c as Record<string, number>).map(([k, v]) => [k, n + v])); });
-    on('profile', p => { S.p = p; this.syncParty(); emit('hud'); }); on('setelan', k => { if (k === 'jarak') this.camDist(); if (k === 'mode') this.regfx(); });
+    on('pos', ([x, z, y]: number[]) => { const d = Math.hypot(x - this.me.x, z - this.me.z); if (d > 0.05) { this.me.x = x; this.me.z = z; } if (d > 3) { this.me.yaw = y; this.eng.yaw = y; this.eng.follow(x, z, 0.016, true); if (this.ready && S.world?.mode === 'hub') { sfx('teleport'); this.kilat(x, z, S.p?.house); } } });
+    on('warga', (d: WargaDTO) => { for (const id of d.hapus) { const u = this.units.get(id); if (u?.ada && u !== this.my) this.kilat(u.x, u.z, u.house); S.warga.delete(id); } for (const m of d.ubah) S.warga.set(m.id, m); this.syncParty(); });
+    on('chat', (m: ChatDTO) => { const u = m.dari && (m.ke === 'sekitar' || m.ke === 'tim') ? this.units.get(m.dari.id) : null; if (u) this.gelembung(u, m.teks, 3 + Math.min(5, m.teks.length * 0.05)); }); on('teman', d => { S.teman = new Set(d); this.papan(); }); on('result', () => { this.usai = true; });
+    on('party', d => { S.party = d; this.papan(); }); on('cds', c => { const n = performance.now(); S.cds = Object.fromEntries(Object.entries(c as Record<string, number>).map(([k, v]) => [k, n + v])); });
+    on('profile', p => { S.p = { ...S.p, ...p }; this.syncParty(); emit('hud'); }); on('setelan', k => { if (k === 'jarak') this.camDist(); if (k === 'mode') this.regfx(); });
     const loop = () => { requestAnimationFrame(loop); this.tick(); }; requestAnimationFrame(loop);
   }
   camDist() { this.eng.dist = [5.4, 7.6, 10.6][S.set.jarak]; }
@@ -65,20 +82,20 @@ export class Game {
     return true;
   }
   private async load(w: WorldDTO) {
-    S.world = w; this.ready = false; const full = this.map !== w.map || !this.eng.mapKey || w.map === '06_common_room';
+    S.world = w; S.warga = new Map(w.warga.map(m => [m.id, m])); this.ready = false;
     if (!(await this.build(w.map, w.theme))) return;
-    this.seq = w.seq; this.stage = w.stage; [this.me.x, this.me.z, this.me.yaw] = w.you; this.me.dash = 0; this.snaps = []; this.rt = 0;
-    this.eng.yaw = w.you[2]; this.eng.pitch = 0.3; this.eng.side = 0; this.eng.lift = 0; this.camDist(); this.eng.follow(this.me.x, this.me.z, 0.016, true); this.camIdle = 9;
-    if (w.map === '00_aula_akademi') this.buildNpcs();
+    this.seq = w.seq; this.stage = w.stage; this.usai = false; this.ikuti = null; [this.me.x, this.me.z, this.me.yaw] = w.you; this.me.dash = 0; this.snaps = []; this.rt = 0;
+    this.eng.yaw = w.you[2]; this.eng.pitch = 0.3; this.eng.side = 0; this.eng.lift = 0; this.camDist(); if (w.tonton) { this.eng.dist = 10; this.eng.pitch = 0.24; this.eng.yaw += 0.42; /* agak menyamping, supaya kedua petarung kelihatan */ } this.eng.follow(this.me.x, this.me.z, 0.016, true); this.camIdle = 9;
+    if (w.mode === 'hub') this.khalayak = new Khalayak(this.eng.scene); if (w.map === '00_aula_akademi') this.buildNpcs();
     for (const [i, it, x, z] of w.drops) this.addDrop(i, it, x, z);
-    this.cine = null; this.setPreview(null); this.syncParty(); this.ready = true;
+    this.cine = null; this.setPreview(null); this.ready = true; this.syncParty(w.titik); this.aturRinci(true); emit('hud');
     try { this.eng.r.compile(this.eng.scene, this.eng.cam); } catch { /* cuma pemanasan */ }
-    document.body.classList.remove('memuat'); emit('masuk', w); emit('stage', w.stage); void full; sfx('teleport');
+    document.body.classList.remove('memuat'); emit('masuk', w); emit('stage', w.stage); sfx('teleport');
   }
-  private regfx() { if (!S.set.mode || S.set.mode === gfx.mode) return; this.vfx.dispose(); this.eng.setMode(S.set.mode); this.vfx = new Vfx(this.eng); if (S.world && this.ready) this.load({ ...S.world, seq: this.seq, stage: this.stage!, you: [this.me.x, this.me.z, this.me.yaw], drops: [...this.drops.values()].map(d => [d.id, d.item, d.x, d.z]) }); else this.title().then(() => document.body.classList.remove('memuat')); }
+  private regfx() { if (!S.set.mode || S.set.mode === gfx.mode) return; this.vfx.dispose(); this.eng.setMode(S.set.mode); this.vfx = new Vfx(this.eng); if (S.world && this.ready) this.load({ ...S.world, seq: this.seq, stage: this.stage!, you: [this.me.x, this.me.z, this.me.yaw], drops: [...this.drops.values()].map(d => [d.id, d.item, d.x, d.z]), warga: [...S.warga.values()], titik: Object.fromEntries([...this.units.values()].filter(u => u.ada).map(u => [u.id, [u.x, u.z, u.yaw]])) }); else this.title().then(() => document.body.classList.remove('memuat')); }
   clearWorld() {
     this.vfx.clear(); for (const u of this.units.values()) this.dropP(u); this.units.clear(); for (const e of this.foes.values()) { e.rig.dispose(); e.bar.remove(); e.blob?.removeFromParent(); } this.foes.clear();
-    for (const p of this.projs.values()) p.o.removeFromParent(); this.projs.clear(); for (const d of this.drops.values()) d.g.removeFromParent(); this.drops.clear(); for (const n of this.npcs) { n.rig.dispose(); n.name.remove(); } this.npcs = []; for (const r of this.tokoh) r.dispose(); this.tokoh = []; this.lawan = null; this.target = null; this.lock = false; this.near = null; this.mark(null); emit('dekat', null); emit('boss', null); 
+    for (const p of this.projs.values()) p.o.removeFromParent(); this.projs.clear(); for (const d of this.drops.values()) d.g.removeFromParent(); this.drops.clear(); for (const n of this.npcs) { n.rig.dispose(); n.name.remove(); } this.npcs = []; for (const r of this.tokoh) r.dispose(); this.tokoh = []; this.lawan = null; this.target = null; this.lock = false; this.near = null; this.orang = null; this.khalayak?.dispose(); this.khalayak = null; this.mark(null); emit('dekat', null); emit('boss', null);
   }
   private buildNpcs() {
     const put = (k: keyof typeof NPC, name: string, x: number, z: number, yaw: number, c: string, ket: string) => { const n = NPC[k], rig = buildWizard({ house: n.house, look: n.look, equip: n.equip }); rig.root.position.set(x, 0.12, z); rig.root.rotation.y = yaw; this.eng.scene.add(rig.root); const el = div('nama npc', `<b style="color:color-mix(in srgb, ${c}, #fff 45%)">${name}</b><small>${ket}</small>`); this.lab.append(el); this.npcs.push({ rig, x, z, yaw, name: el }); };
@@ -95,38 +112,63 @@ export class Game {
   }
 
   // ---------- Pemain ----------
-  private dropP(u: PUnit) { u.rig.dispose(); u.plate.remove(); u.say.remove(); u.shield.removeFromParent(); u.ward.removeFromParent(); u.blob?.removeFromParent(); }
+  private dropP(u: PUnit) { u.penuh?.dispose(); if (u.rig !== u.penuh) u.rig.dispose(); u.plate.remove(); u.say.remove(); u.shield?.removeFromParent(); u.ward?.removeFromParent(); u.blob?.removeFromParent(); }
   private st0 = (): RigState => ({ speed: 0, down: false, cast: 0, swing: 0, wind: 0, hurt: 0, dash: 0 });
-  syncParty() {
-    if (!S.party || !S.p || (!this.ready && this.cine)) return;
-    for (const m of S.party.members) {
-      const mine = m.id === S.p.id, look = mine ? S.p.look : m.look, equip = mine ? S.p.equip : m.equip, house = (mine ? S.p.house : m.house) ?? 'akademi', key = JSON.stringify([look, equip, house, gfx.mode]);
-      let u = this.units.get(m.id); const nm = mine ? S.p.name : m.name;
-      if (!u || u.key !== key) {
-        const rig = buildWizard({ house, look, equip }); this.eng.scene.add(rig.root);
-        if (u) { u.rig.dispose(); u.rig = rig; u.key = key; } else {
-          const shield = shieldMesh('#8fd3ff'), ward = shieldMesh('#ffc94d'), plate = div('nama'), say = div('ucap'); say.hidden = true; ward.scale.setScalar(0.82); this.eng.scene.add(shield, ward); this.lab.append(plate, say);
-          u = { rig, key, id: m.id, x: this.me.x, z: this.me.z, yaw: Math.PI, speed: 0, st: this.st0(), hp: 100, maxHp: 100, mp: 100, fl: 0, rev: 0, flashT: 0, shield, ward, plate, say, sayT: 0, house: house as HouseId, seen: performance.now() }; if (gfx.mode === 'ringan') { u.blob = blob(0.5); this.eng.scene.add(u.blob); } this.units.set(m.id, u);
-        }
-        u.rig.root.position.set(u.x, 0, u.z);
-      }
-      u.house = house as HouseId; const H = HOUSES[house]; u.plate.hidden = mine; u.plate.innerHTML = `<b style="color:${H.warnaCahaya}">${nm.replace(/[<>&]/g, '')}</b><i><u></u></i><em></em>`;
+  /** Samakan karakter di layar dengan daftar orang di tempat ini. `titik`: letak awal mereka, supaya langsung tampak di tempat yang benar. */
+  syncParty(titik: WorldDTO['titik'] = {}) {
+    if (!S.p || !this.ready) return; const hub = S.world?.mode === 'hub';
+    for (const m of S.warga.values()) {
+      const mine = m.id === S.p.id, house = ((mine ? S.p.house : m.house) ?? 'akademi') as HouseId, key = JSON.stringify([mine ? S.p.look : m.look, mine ? S.p.equip : m.equip, house, gfx.mode, modelSiap()]); let u = this.units.get(m.id);
+      if (!u) {
+        const p = mine ? [this.me.x, this.me.z, this.me.yaw] : titik[m.id], plate = div('nama', '<b></b><small></small><i><u></u></i><em></em>'), say = div('ucap'); say.hidden = true; plate.hidden = mine; this.lab.append(plate, say);
+        u = { rig: null!, penuh: null, key, id: m.id, x: p?.[0] ?? 0, z: p?.[1] ?? 0, yaw: p?.[2] ?? Math.PI, speed: 0, st: this.st0(), hp: 100, maxHp: 100, mp: 100, fl: 0, rev: 0, flashT: 0, shield: null, ward: null, plate, say, sayT: 0, house, ada: !!p, jarak: 0, papan: '', ket: '', pudar: 1, halang: false };
+        if (gfx.mode === 'ringan') { u.blob = blob(0.5); u.blob.visible = false; this.eng.scene.add(u.blob); } this.units.set(m.id, u); this.rakit(u, mine || !hub);
+      } else if (u.key !== key) { const isi = u.rig === u.penuh, ry = u.rig.root.rotation.y; u.penuh?.dispose(); if (!isi) u.rig.dispose(); u.penuh = null; u.rig = null!; u.key = key; u.house = house; this.rakit(u, isi); u.rig.root.rotation.y = ry; }
     }
-    for (const [id, u] of this.units) if (!S.party.members.some(m => m.id === id)) { this.dropP(u); this.units.delete(id); if (this.target === u) this.target = null; }
-    emit('hud');
+    for (const [id, u] of this.units) if (!S.warga.has(id)) { this.dropP(u); this.units.delete(id); if (this.target === u) this.target = null; if (this.orang === u) { this.orang = null; emit('dekat', this.near); } }
+    this.papan();
   }
+  /** Pasang badan untuk satu orang: karakter penuh kalau dekat, sosok ringkas kalau jauh. */
+  private rakit(u: PUnit, penuh: boolean) {
+    const lama = u.rig as Rig | null; if (lama && (lama === u.penuh) === penuh) return;
+    const m = S.warga.get(u.id)!, mine = u.id === S.p!.id, o = { house: u.house, look: mine ? S.p!.look : m.look, equip: mine ? S.p!.equip : m.equip };
+    if (penuh && !u.penuh) { u.penuh = buildWizard(o); this.eng.scene.add(u.penuh.root); }
+    u.rig = penuh ? u.penuh! : this.khalayak!.tambah(o); u.rig.root.position.set(u.x, 0, u.z); u.rig.root.rotation.y = lama ? lama.root.rotation.y : u.yaw; u.rig.root.visible = u.ada;
+    if (lama && lama !== u.penuh) lama.dispose(); else if (lama) lama.root.visible = false;
+  }
+  /** Di tempat ramai hanya orang terdekat yang digambar penuh. Merakit satu karakter butuh waktu, jadi paling banyak satu tiap 0,6 detik supaya tidak tersendat. */
+  private aturRinci(semua = false) {
+    if (S.world?.mode !== 'hub' || (!semua && this.t < this.aturT)) return; this.aturT = this.t + 0.25; const n = PENUH[gfx.mode] - 1, L = [...this.units.values()].filter(u => u !== this.my && (u.ada || semua)), isi = (u: PUnit) => u.rig === u.penuh;
+    for (const u of L) u.jarak = u.ada ? Math.hypot(u.x - this.me.x, u.z - this.me.z) - (isi(u) ? 1.5 : 0) : 99; L.sort((p, q) => p.jarak - q.jarak);
+    L.forEach((u, i) => { if (i >= n) { if (isi(u)) this.rakit(u, false); } else if (!isi(u) && (u.penuh || semua || this.t > this.naikT)) { if (!u.penuh) this.naikT = this.t + 0.6; this.rakit(u, true); } });
+    for (const u of L.filter(q => q.penuh && !isi(q)).slice(n)) { u.penuh!.dispose(); u.penuh = null; }
+  }
+  /** Papan nama di atas kepala: nama, lalu asrama dan level dengan warna asramanya. */
+  private papan() {
+    const w = S.world, laga = w?.mode !== 'hub', mt = S.warga.get(S.p?.id ?? '')?.team;
+    for (const u of this.units.values()) {
+      const m = S.warga.get(u.id); if (!m) continue; const H = HOUSES[m.house ?? 'akademi'], k = JSON.stringify([m.name, m.house, m.level, m.team, rekan(m.id), S.teman.has(m.id), laga]); if (k === u.papan) continue; u.papan = k; u.ket = '?';
+      const [b, s] = u.plate.children as unknown as HTMLElement[]; b.textContent = m.name; s.textContent = m.house ? `${H.nama} Lv ${m.level}` : 'Murid baru'; u.plate.style.setProperty('--c', H.warnaCahaya);
+      u.plate.className = `nama${laga ? ' laga' : ''}${rekan(m.id) ? ' rekan' : S.teman.has(m.id) ? ' kawan' : ''}${w?.mode === 'pvp' && !w.tonton && m.team !== mt ? ' lawan' : ''}`;
+    }
+  }
+  /** Cahaya kecil saat seseorang datang, pergi, atau berpindah. */
+  private kilat(x: number, z: number, h?: string | null) { if (Math.hypot(x - this.me.x, z - this.me.z) > 20) return; const c = HOUSES[h ?? 'akademi']?.warnaCahaya ?? '#ffe08a'; this.vfx.rune(x, z, 1.35, c, 0.8, 2.4); this.vfx.ringBurst(x, z, 0.7, c, 20, 2.4, 0.9); }
+  private gelembung(u: PUnit, isi: string, lama: number, lambang = '') { u.say.classList.toggle('lambang', !!lambang); if (lambang) u.say.innerHTML = lambang; else u.say.textContent = isi; u.say.hidden = false; u.sayT = this.t + lama; }
   get my() { return S.p ? this.units.get(S.p.id) : undefined; }
 
   // ---------- Snapshot ----------
   private snap(s: Snap) {
     if (!this.ready) return; const l = this.snaps[this.snaps.length - 1]; if (l && s.t < l.t) this.snaps = [];
-    this.snaps.push(s); if (this.snaps.length > 12) this.snaps.shift(); if (!this.rt || Math.abs(s.t - 0.12 - this.rt) > 0.6) this.rt = s.t - 0.12;
+    this.snaps.push(s); if (this.snaps.length > 12) this.snaps.shift(); if (!this.rt || Math.abs(s.t - this.tunda - this.rt) > 0.6) this.rt = s.t - this.tunda;
   }
+  /** Jeda tampilan di belakang server. Tempat bersama mengirim 10 kali per detik, laga 20 kali. */
+  private get tunda() { return S.world?.mode === 'hub' ? 0.22 : 0.12; }
   private interp(dt: number) {
-    const n = this.snaps.length; if (!n) return; const last = this.snaps[n - 1]; this.rt += dt; this.rt += (last.t - 0.12 - this.rt) * Math.min(1, dt * 3);
+    const n = this.snaps.length; if (!n) return; const last = this.snaps[n - 1]; this.rt += dt; this.rt += (last.t - this.tunda - this.rt) * Math.min(1, dt * 3);
     let i = n - 1; while (i > 0 && this.snaps[i - 1].t > this.rt) i--; const b = this.snaps[i], a = this.snaps[Math.max(0, i - 1)], k = b.t > a.t ? Math.max(0, Math.min(1.25, (this.rt - a.t) / (b.t - a.t))) : 1, now = performance.now();
     for (const r of last.p) { const u = this.units.get(r[0]); if (!u) continue; u.hp = r[4]; u.maxHp = r[5]; u.mp = r[6]; u.fl = r[7]; u.rev = r[8]; }
-    for (const r of b.p) { const u = this.units.get(r[0]); if (!u || u === this.my) continue; const q = a.p.find(x => x[0] === r[0]) ?? r, far = Math.hypot(r[1] - q[1], r[2] - q[2]) > 7; u.x = far ? r[1] : q[1] + (r[1] - q[1]) * k; u.z = far ? r[2] : q[2] + (r[2] - q[2]) * k; u.yaw = q[3] + wrap(r[3] - q[3]) * k; u.speed = r[7] & F.moving ? MOVE_SPEED : 0; u.st.dash = r[7] & F.inv && u.speed ? 1 : 0; }
+    for (const r of b.p) { const u = this.units.get(r[0]); if (!u || u === this.my) continue; if (!u.ada) { u.ada = true; u.x = r[1]; u.z = r[2]; u.yaw = r[3]; u.rig.root.rotation.y = u.yaw; this.kilat(u.x, u.z, u.house); } const q = a.p.find(x => x[0] === r[0]) ?? r, far = Math.hypot(r[1] - q[1], r[2] - q[2]) > 7; u.x = far ? r[1] : q[1] + (r[1] - q[1]) * k; u.z = far ? r[2] : q[2] + (r[2] - q[2]) * k; u.yaw = q[3] + wrap(r[3] - q[3]) * k; u.speed = r[7] & F.moving ? MOVE_SPEED : 0; u.st.dash = r[7] & F.inv && u.speed ? 1 : 0; }
     for (const r of b.e) {
       let e = this.foes.get(r[0]); if (!e) e = this.addFoe(r[0], r[1], r[2], r[3], r[4]); if (e.dead) continue; const q = a.e.find(x => x[0] === r[0]) ?? r, far = Math.hypot(r[2] - q[2], r[3] - q[3]) > 6; const x = far ? r[2] : q[2] + (r[2] - q[2]) * k, z = far ? r[3] : q[3] + (r[3] - q[3]) * k;
       e.speed = e.speed * 0.8 + Math.min(9, Math.hypot(x - e.x, z - e.z) / Math.max(0.004, dt)) * 0.2; e.x = x; e.z = z; e.yaw = q[4] + wrap(r[4] - q[4]) * k; e.state = r[7]; e.fl = r[8]; e.hp = r[5]; e.maxHp = r[6]; e.seen = now;
@@ -145,22 +187,23 @@ export class Game {
   // ---------- Kejadian ----------
   private flash(u: Unit) { u.st.hurt = 1; u.flashT = 0.09; u.rig.flash(true); }
   private event(e: GameEvent) {
-    const me = this.my, V = this.vfx, near = (x: number, z: number) => Math.max(0, 1 - Math.hypot(x - this.me.x, z - this.me.z) / 16);
+    const me = this.my, V = this.vfx, hub = S.world?.mode === 'hub', near = (x: number, z: number) => Math.max(0, 1 - Math.hypot(x - this.me.x, z - this.me.z) / 16);
     switch (e.k) {
       case 'cast': {
-        const u = this.units.get(e.id); if (!u) return; const mine = u === me; if (!mine) { u.st.cast = 1; u.yaw = e.a; } const tip = u.rig.tip.getWorldPosition(new THREE.Vector3());
+        const u = this.units.get(e.id); if (!u) return; const mine = u === me; if (!mine) { u.st.cast = 1; u.yaw = e.a; if (hub && !near(e.x, e.z)) return; } const tip = u.rig.tip.getWorldPosition(new THREE.Vector3());
         const hit = e.to && [...this.foes.values(), ...this.units.values()].filter(q => q !== u).sort((a, b) => Math.hypot(a.x - e.to![0][0], a.z - e.to![0][1]) - Math.hypot(b.x - e.to![0][0], b.z - e.to![0][1]))[0];
         V.cast(e.s, { x: mine ? this.me.x : e.x, z: mine ? this.me.z : e.z, a: e.a, perfect: e.perfect, to: e.to, r: e.r, ms: e.ms, tip, house: HOUSES[u.house]?.warnaCahaya ?? '#fff', pos: () => [u.x, u.z], hit: hit ? () => (('dead' in hit && hit.dead) ? null : [hit.x, hit.z, 'type' in hit ? ENEMIES[hit.type].r * 1.3 + 0.25 : 0.75]) : undefined });
-        if (!mine) sfx(e.s); else if (e.perfect) { sfx('perfect'); emit('perfect', e.s); buzz([12, 30, 24]); }
+        if (!mine) { if (!hub || near(e.x, e.z) > 0.3) sfx(e.s); } else if (e.perfect) { sfx('perfect'); emit('perfect', e.s); buzz([12, 30, 24]); }
         if (e.s === 'chrono_pulse' || e.s === 'tempest_arc') this.eng.shake = Math.max(this.eng.shake, 0.3 * near(e.x, e.z)); break;
       }
       case 'dmg': {
+        if (hub && !near(e.x, e.z)) break;
         const u = typeof e.on === 'number' ? this.foes.get(e.on) : this.units.get(e.on), mine = u === me && !!me; if (u && e.c !== 'heal' && e.c !== 'block' && e.c !== 'poison') this.flash(u); if (u && 'type' in u) (u as EUnit).hpT = this.t;
         const cls = { hit: '', perfect: 'sempurna', poison: 'racun', heal: 'pulih', hurt: 'luka', block: 'tahan', combo: 'kombo' }[e.c]; if (e.c === 'heal' && !e.n) return; this.float(u ? u.x : e.x, (u?.rig.height ?? e.h ?? 1.9) * 0.86, u ? u.z : e.z, e.c === 'block' ? 'Tertahan' : e.c === 'heal' ? '+' + e.n : String(e.n), cls);
         if (mine) { if (e.c === 'hurt') { sfx('luka'); buzz(45); this.eng.shake = Math.max(this.eng.shake, 0.5); emit('luka'); } if (e.c === 'block') { sfx('tangkis'); V.burst(this.me.x, 1.2, this.me.z, '#8fd3ff', 16, 4, 0.16, 0.4); buzz(20); } if (e.c === 'heal') sfx('pulih'); }
         else if (e.c === 'hit' || e.c === 'perfect' || e.c === 'combo') sfx('kena'); break;
       }
-      case 'boom': V.boom(e.x, e.z, e.r, e.c); if (e.r > 1) { sfx('ledak'); this.eng.shake = Math.max(this.eng.shake, near(e.x, e.z) * (0.35 + e.r * 0.09)); } break;
+      case 'boom': if (hub && !near(e.x, e.z)) break; V.boom(e.x, e.z, e.r, e.c); if (e.r > 1) { sfx('ledak'); this.eng.shake = Math.max(this.eng.shake, near(e.x, e.z) * (0.35 + e.r * 0.09)); } break;
       case 'zone': V.zone(e.id, e.z, e.ms, e.c); if (near('x' in e.z ? e.z.x : 0, e.z.z) > 0.2) sfx('ancang'); break;
       case 'swing': { const f = this.foes.get(e.id); if (!f) break; f.st.swing = 1; const d = ENEMIES[f.type]; if (e.clang) { V.slash(f.x, f.z, f.yaw, d.boss ? 6 : 3, d.tier === 4 ? '#c64bff' : '#ffb26b', d.h * 0.42); sfx('pedang'); } else if (d.boss || d.r > 0.8) { V.burst(f.x + Math.sin(f.yaw) * 1.6, 0.2, f.z + Math.cos(f.yaw) * 1.6, '#c9b28a', 22, 5, 0.32, 0.6, -6, 0.5); V.wave(f.x + Math.sin(f.yaw), f.z + Math.cos(f.yaw), d.r * 2.8, '#ffcf9a', 0.35); this.eng.shake = Math.max(this.eng.shake, 0.55 * near(f.x, f.z)); sfx('ledak'); } break; }
       case 'dash': { const f = this.foes.get(e.id); if (f) V.burst(f.x, 1.4, f.z, '#a04bff', 34, 3.4, 0.36, 0.7, 0.5); V.burst(e.x, 1.4, e.z, '#d06bff', 34, 3.4, 0.36, 0.7, 0.5); V.wave(e.x, e.z, 2.6, '#a04bff'); sfx('umbra_step'); break; }
@@ -172,7 +215,8 @@ export class Game {
       case 'up': { const u = this.units.get(e.id); if (u) { V.ringBurst(u.x, u.z, 0.8, '#ffe08a', 34, 3.4, 1); V.wave(u.x, u.z, 2.4, '#ffe08a'); } sfx('bangkit'); emit('hud'); break; }
       case 'item': { const u = this.units.get(e.id); if (!u) break; V.item(e.item, u.x, u.z, e.to); sfx(e.item === 'poison_vial' ? 'racun' : 'ramuan'); if (e.to) u.st.cast = 1; break; }
       case 'stage': this.stage = e.s; if (S.world) S.world.stage = e.s; emit('stage', e.s); break;
-      case 'say': { const u = this.units.get(e.id); if (u) { const st = STIKER[e.i - QUICK_CHAT.length]; u.say.classList.toggle('lambang', !!st); if (st) u.say.innerHTML = perisai(st); else u.say.textContent = QUICK_CHAT[e.i]; u.say.hidden = false; u.sayT = this.t + 3.2; sfx('chat'); } break; }
+      case 'say': { const u = this.units.get(e.id); if (u) { const st = STIKER[e.i - QUICK_CHAT.length]; this.gelembung(u, QUICK_CHAT[e.i] ?? '', 3.2, st ? perisai(st) : ''); if (!hub || near(u.x, u.z) > 0.2) sfx('chat'); } break; }
+      case 'lambai': { const u = this.units.get(e.id), t = e.ke ? this.units.get(e.ke) : null; if (!u) break; u.st.lambai = 1.9; if (t && t !== u && u === me) this.me.yaw = Math.atan2(t.x - u.x, t.z - u.z); break; }
       case 'combo': this.float(e.x, 2.6, e.z, e.name, 'namakombo'); V.boom(e.x, e.z, 3.6, '#b04dff'); this.eng.shake = Math.max(this.eng.shake, 0.6); emit('kombo', e.name); break;
     }
   }
@@ -183,11 +227,11 @@ export class Game {
   private tegangN: 0 | 1 | 2 = 0; private tegangT = 0;
   /** Musik mengikuti keadaan: boss dan duel penuh, musuh dekat terdengar samar, selain itu tenang. Turunnya ditahan sebentar supaya tidak naik turun terus. */
   private suasana() {
-    let n: 0 | 1 | 2 = 0; if (this.ready && !this.cine) { if (S.world?.mode === 'pvp') n = this.frozen() ? 0 : 2; else for (const e of this.foes.values()) { if (e.dead || e.type === 'boneka') continue; if (ENEMIES[e.type].boss) { n = 2; break; } if (Math.hypot(e.x - this.me.x, e.z - this.me.z) < 17) n = 1; } }
+    let n: 0 | 1 | 2 = 0; if (this.ready && !this.cine) { if (S.world?.mode === 'pvp') n = this.frozen() || this.usai ? 0 : 2; else for (const e of this.foes.values()) { if (e.dead || e.type === 'boneka') continue; if (ENEMIES[e.type].boss) { n = 2; break; } if (Math.hypot(e.x - this.me.x, e.z - this.me.z) < 17) n = 1; } }
     if (n >= this.tegangN) { this.tegangN = n; this.tegangT = this.t; } else if (this.t - this.tegangT > (this.tegangN === 2 ? 1.2 : 5)) this.tegangN = n; tegang(this.tegangN);
   }
-  frozen() { return S.world?.mode === 'pvp' && this.stage?.text !== 'Mulai!'; }
-  busy() { return this.panel || !!this.cine || !this.ready; }
+  frozen() { return S.world?.mode === 'pvp' && !this.usai && this.stage?.text !== 'Mulai!'; }
+  busy() { return this.panel || !!this.cine || !this.ready || !!S.world?.tonton; }
   private stroke(raw: Pt[], ms: number) {
     let len = 0; for (let i = 1; i < raw.length; i++) len += Math.hypot(raw[i][0] - raw[i - 1][0], raw[i][1] - raw[i - 1][1]);
     if (!S.p || raw.length < 3 || len < 34) { emit('gores', []); return; }
@@ -206,14 +250,17 @@ export class Game {
   useSlot(i: number) { if (this.busy() || !S.p) return; const it = S.p.slots[i]; if (!it || !(S.p.items[it] > 0)) { emit('gagal', it ? 'Ramuan habis' : 'Slot kosong. Isi lewat Tas'); sfx('goyah'); return; } send('use', { i, to: this.target?.id ?? null }); }
 
   // ---------- Target ----------
-  private rivals(): (EUnit | PUnit)[] { if (S.world?.mode === 'pvp') { const mt = S.party?.members.find(m => m.id === S.p?.id)?.team; return [...this.units.values()].filter(u => u !== this.my && !(u.fl & F.down) && S.party?.members.find(m => m.id === u.id)?.team !== mt); } return [...this.foes.values()].filter(e => !e.dead); }
+  private rivals(): (EUnit | PUnit)[] { if (S.world?.tonton || this.usai) return []; if (S.world?.mode === 'pvp') { const mt = S.warga.get(S.p?.id ?? '')?.team; return [...this.units.values()].filter(u => u !== this.my && !(u.fl & F.down) && S.warga.get(u.id)?.team !== mt); } return [...this.foes.values()].filter(e => !e.dead); }
   private pickTarget() {
     const d = (u: Unit) => Math.hypot(u.x - this.me.x, u.z - this.me.z), all = this.rivals().filter(u => d(u) < TARGET_RANGE); if (this.target && !all.includes(this.target)) { this.target = null; this.lock = false; } if (this.lock && this.target) return;
     const score = (u: Unit) => d(u) + Math.abs(wrap(Math.atan2(u.x - this.me.x, u.z - this.me.z) - this.eng.yaw)) * 5 - (u === this.target ? 2.5 : 0) + ('type' in u && (u as EUnit).type === 'boneka' ? 3 : 0); const b = all.sort((a, z) => score(a) - score(z))[0] ?? null; this.target = b && ('type' in b && (b as EUnit).type === 'boneka' && d(b) > 9.5) ? null : b;
   }
   toggleLock() { if (this.lock) { this.lock = false; } else if (this.target) this.lock = true; else { this.eng.yaw = this.me.yaw; this.eng.pitch = 0.3; } emit('kunci', this.lock); sfx('klik'); }
   cycle() { const a = this.rivals().sort((p, q) => Math.hypot(p.x - this.me.x, p.z - this.me.z) - Math.hypot(q.x - this.me.x, q.z - this.me.z)); if (!a.length) return; this.target = a[(a.indexOf(this.target!) + 1) % a.length]; this.lock = true; emit('kunci', true); }
-  private tap(x: number, y: number) { let b: EUnit | PUnit | null = null, m = 70; for (const u of this.rivals()) { const p = this.proj(u.x, u.rig.height * 0.5, u.z); if (p) { const d = Math.hypot(p[0] - x, p[1] - y); if (d < m) { m = d; b = u; } } } if (b) { this.target = b; this.lock = true; emit('kunci', true); sfx('klik'); } }
+  private tap(x: number, y: number) {
+    if (S.world?.mode === 'hub') { let o: PUnit | null = null, m = 62; for (const u of this.units.values()) if (u !== this.my && u.ada) { const p = this.proj(u.x, u.rig.height * 0.55, u.z), d = p ? Math.hypot(p[0] - x, (p[1] - y) * 0.6) : 1e9; if (d < m) { m = d; o = u; } } if (o) { sfx('klik'); emit('sapa', o.id); return; } }
+    let b: EUnit | PUnit | null = null, m = 70; for (const u of this.rivals()) { const p = this.proj(u.x, u.rig.height * 0.5, u.z); if (p) { const d = Math.hypot(p[0] - x, p[1] - y); if (d < m) { m = d; b = u; } } } if (b) { this.target = b; this.lock = true; emit('kunci', true); sfx('klik'); }
+  }
   private v = new THREE.Vector3();
   proj(x: number, y: number, z: number): [number, number] | null { const v = this.v.set(x, y, z).project(this.eng.cam); return v.z > 1 || Math.abs(v.x) > 1.15 || Math.abs(v.y) > 1.2 ? null : [(v.x * 0.5 + 0.5) * innerWidth, (-v.y * 0.5 + 0.5) * innerHeight]; }
 
@@ -224,8 +271,8 @@ export class Game {
   }
   private step(dt: number, g: number, raw: number) {
     const E = this.eng, m = this.me; this.input.enable(this.ready && !this.cine && !this.panel);
-    if (this.ready) { this.interp(g); this.walk(g); this.pickTarget(); this.nearest(); }
-    this.anim(dt);
+    if (this.ready) { this.interp(g); this.walk(g); this.pickTarget(); this.nearest(); this.aturRinci(); }
+    this.anim(dt); this.khalayak?.segarkan(this.t);
     // Kamera
     E.tembus = !this.cine;
     // Kamera yang digeser melihat tokohnya dari samping; sudutnya dikembalikan supaya wajah tetap menghadap pemain
@@ -235,12 +282,13 @@ export class Game {
     else if (this.cine === 'cermin') { this.potret(this.kepala ? 1.7 : tegak ? 4.2 : 3.5, this.kepala ? 0.13 : -0.52, dt); E.pitch = 0.03; E.yaw = m.yaw + Math.PI + this.pvYaw - lurus; E.follow(m.x, m.z, dt); }
     else if (this.cine === 'podium') { this.potret(this.menang ? 3.9 : 4.6, this.menang ? -0.4 : -0.7, dt); E.pitch = 0.08; E.yaw = m.yaw + Math.PI + Math.sin(this.t * 0.25) * 0.3 - lurus; E.follow(m.x, m.z, dt); }
     else if (this.cine === 'bicara' && this.lawan) { this.potret(this.tutup.x ? 2.7 : 2.3, this.tutup.x ? -0.02 : 0.06, dt); E.pitch = 0.06; E.yaw = this.lawan.yaw + Math.PI + 0.2 - lurus; E.follow(this.lawan.x, this.lawan.z, dt); }
-    else { this.autoCam(dt); E.follow(m.x, m.z, dt); }
+    else { E.side = E.lift = 0; this.autoCam(dt); E.follow(m.x, m.z, dt); }
     this.labels(); this.vfx.update(dt, this.t); if (!this.tertutup) { E.render(dt, this.t); E.adapt(raw); } if (this.frame % 3 === 0) emit('tik', this); if (this.frame % 15 === 0) this.suasana();
   }
   /** Geser kamera supaya tokohnya berada di tengah bagian layar yang tidak tertutup panel. */
   private potret(dist: number, lift: number, dt: number) { const E = this.eng, k = Math.min(1, dt * 7), H = 2 * dist * Math.tan(((innerWidth < innerHeight ? 68 : 54) * Math.PI) / 360), t = this.tutup; E.dist += (dist - E.dist) * k; E.side += ((t.x / 2) * H * (innerWidth / innerHeight) - E.side) * k; E.lift += (lift - (t.y / 2) * H - E.lift) * k; }
-  private lepasKamera() { this.cine = null; this.eng.side = this.eng.lift = 0; this.eng.pitch = 0.3; this.eng.yaw = this.me.yaw; this.camDist(); this.camIdle = 0; }
+  /** Kembali ke kamera bermain setelah layar yang menggeser atau mendekatkan kamera ditutup. */
+  lepasKamera() { this.cine = null; this.eng.side = this.eng.lift = 0; this.eng.pitch = 0.3; this.eng.yaw = this.me.yaw; this.camDist(); this.camIdle = 0; }
   /** Percakapan: kamera berhadapan dengan tokohnya, pemain menepi. */
   bicara(id: string | null) { if (!id) { if (this.cine === 'bicara') this.lepasKamera(); this.lawan = null; return; } const i = MAPS[this.map].interact.find(q => q.id === id), n = i && this.npcs.find(q => Math.hypot(q.x - i.x, q.z - i.z) < 1); if (!n) return; this.lawan = { x: n.x, z: n.z, yaw: Math.atan2(this.me.x - n.x, this.me.z - n.z) }; this.cine = 'bicara'; }
   /** Layar hasil: kamera menghadap pemain, tokohnya berpose menang. */
@@ -252,7 +300,7 @@ export class Game {
     else if (S.touch && this.camIdle > 0.9 && Math.hypot(mv.x, mv.y) > 0.3) E.yaw -= mv.x * dt * 1.15;
   }
   private walk(dt: number) {
-    const m = this.me, u = this.my; if (!u) return; const mv = this.input.poll(), L = Math.hypot(mv.x, mv.y), can = !(u.fl & F.down) && !this.frozen() && !this.panel && !this.cine; let sp = 0;
+    const m = this.me, u = this.my; if (!u) { const q = S.world?.tonton && this.lihat(); if (q) { m.x = q.x; m.z = q.z; m.yaw = q.yaw; } return; } const mv = this.input.poll(), L = Math.hypot(mv.x, mv.y), can = !(u.fl & F.down) && !this.frozen() && !this.panel && !this.cine; let sp = 0;
     const px = m.x, pz = m.z; m.face = Math.max(0, m.face - dt);
     if (m.dash > 0) { const d = Math.min(dt, m.dash); m.dash -= d; m.x += Math.sin(m.da) * (DASH_DIST / DASH_TIME) * d; m.z += Math.cos(m.da) * (DASH_DIST / DASH_TIME) * d; sp = 12; this.vfx.puff(m.x, 1, m.z, '#9b7bff', 0.6, 0.45); }
     else if (can && L > 0.12 && !(u.fl & F.bind)) { const a = this.moveYaw(); sp = MOVE_SPEED * Math.min(1, L * 1.05) * (u.fl & F.slow ? 0.6 : 1); m.x += Math.sin(a) * sp * dt; m.z += Math.cos(a) * sp * dt; if (!m.face) m.yaw += wrap(a - m.yaw) * Math.min(1, dt * 13); }
@@ -260,15 +308,25 @@ export class Game {
     this.stepD += Math.hypot(m.x - px, m.z - pz); if (this.stepD > 1.9) { this.stepD = 0; if (sp < 10) sfx('langkah'); }
     const n = performance.now(); if (n - this.mvAt > 48) { this.mvAt = n; sendFast('mv', [Math.round(m.x * 100) / 100, Math.round(m.z * 100) / 100, Math.round(m.yaw * 100) / 100, sp > 0.5 ? 1 : 0, this.seq]); }
   }
-  private nearest() { let b: Interact | null = null, bd = 1e9; if (S.world?.mode === 'hub') for (const i of MAPS[this.map].interact) { const d = Math.hypot(i.x - this.me.x, i.z - this.me.z); if (d < i.r && d < bd) { b = i; bd = d; } } if (b !== this.near) { this.near = b; emit('dekat', b); } }
+  private nearest() {
+    let b: Interact | null = null, bd = 1e9, o: PUnit | null = null, od = 2.9; if (S.world?.mode === 'hub') {
+      for (const i of MAPS[this.map].interact) { const d = Math.hypot(i.x - this.me.x, i.z - this.me.z); if (d < i.r && d < bd) { b = i; bd = d; } }
+      for (const u of this.units.values()) if (u !== this.my && u.ada && !(u.fl & F.off)) { const d = Math.hypot(u.x - this.me.x, u.z - this.me.z) - (u === this.orang ? 0.5 : 0); if (d < od) { o = u; od = d; } }
+    }
+    if (b !== this.near || o !== this.orang) { this.near = b; this.orang = o; emit('dekat', b); }
+  }
+  /** Penonton: petarung yang diikuti kamera. */
+  lihat(): PUnit | null { const L = [...this.units.values()].filter(u => u.ada); return L.find(u => u.id === this.ikuti) ?? L.find(u => !(u.fl & F.down)) ?? L[0] ?? null; }
+  gantiTonton() { const L = [...this.units.keys()], i = L.indexOf(this.lihat()?.id ?? ''); if (L.length) { this.ikuti = L[(i + 1) % L.length]; emit('tonton', this.ikuti); } }
   private anim(dt: number) {
-    const now = performance.now(), dec = (s: RigState) => { s.cast = Math.max(0, s.cast - dt * 2.6); s.swing = Math.max(0, s.swing - dt * 3); s.hurt = Math.max(0, s.hurt - dt * 4); };
+    const now = performance.now(), dec = (s: RigState) => { if (s.lambai) s.lambai = Math.max(0, s.lambai - dt); s.cast = Math.max(0, s.cast - dt * 2.6); s.swing = Math.max(0, s.swing - dt * 3); s.hurt = Math.max(0, s.hurt - dt * 4); };
     this.preview?.update(dt, this.t, this.pvSt); if (!this.preview) this.tokoh.forEach((r, i) => r.update(dt, this.t + i * 1.7, this.npcSt));
     for (const n of this.npcs) { const d = Math.hypot(n.x - this.me.x, n.z - this.me.z); if (d < 26) { const a = this.lawan && n.x === this.lawan.x && n.z === this.lawan.z ? this.lawan.yaw : d < 4 ? Math.atan2(this.me.x - n.x, this.me.z - n.z) : n.yaw; n.rig.root.rotation.y += wrap(a - n.rig.root.rotation.y) * Math.min(1, dt * 4); n.rig.update(dt, this.t + n.x, this.npcSt); } }
     for (const u of this.units.values()) {
-      const s = u.st; dec(s); s.speed = u.speed; s.down = !!(u.fl & F.down); s.win = this.cine === 'podium' && this.menang; if (u.flashT > 0 && (u.flashT -= dt) <= 0) u.rig.flash(false); u.rig.root.position.set(u.x, 0, u.z); u.rig.root.rotation.y += wrap(u.yaw - u.rig.root.rotation.y) * Math.min(1, dt * 18); u.rig.root.visible = this.cine !== 'bicara' && (!(u.fl & F.off) || (now / 300) % 2 < 1); u.rig.update(dt, this.t, s); u.blob?.position.set(u.x, 0.04, u.z);
-      for (const [b, f] of [[u.shield, F.shield], [u.ward, F.ward]] as const) { b.visible = !!(u.fl & f); if (b.visible) { b.position.x = u.x; b.position.z = u.z; (b.material as THREE.ShaderMaterial).uniforms.t.value = this.t; } } this.status(u, dt, 1);
+      const s = u.st; dec(s); s.speed = u.speed; s.down = !!(u.fl & F.down); s.siaga = S.world?.mode !== 'hub' || (u === this.my && this.input.drawing && !this.panel); s.win = this.cine === 'podium' && this.menang; if (u.flashT > 0 && (u.flashT -= dt) <= 0) u.rig.flash(false); u.rig.root.position.set(u.x, 0, u.z); u.rig.root.rotation.y += wrap(u.yaw - u.rig.root.rotation.y) * Math.min(1, dt * 18); if (u !== this.my && S.world?.mode === 'hub') { const k = Math.hypot(u.x - this.eng.cam.position.x, u.z - this.eng.cam.position.z); u.halang = k < (u.halang ? 3.4 : 2.9); } const tampak = u.ada && !u.halang && this.cine !== 'bicara' && (u === this.my || !this.cine || this.cine === 'podium') && (!(u.fl & F.off) || (now / 300) % 2 < 1); u.rig.root.visible = tampak; u.rig.update(dt, this.t, s); if (u.blob) { u.blob.visible = tampak; u.blob.position.set(u.x, 0.04, u.z); }
+      for (const [k, f, c, z] of AURA) { const on = tampak && !!(u.fl & f); let b = u[k]; if (on && !b) { b = u[k] = shieldMesh(c); if (z !== 1) b.scale.setScalar(z); this.eng.scene.add(b); } if (!b) continue; b.visible = on; if (on) { b.position.x = u.x; b.position.z = u.z; (b.material as THREE.ShaderMaterial).uniforms.t.value = this.t; } } if (tampak) this.status(u, dt, 1);
       if (u === this.my) { const tip = u.rig.tip.getWorldPosition(this.v).clone(); this.vfx.draw(this.input.drawing && !this.panel, tip, HOUSES[u.house]?.warnaCahaya ?? '#fff'); }
+      if (u.rig.bara && u.rig.root.visible && !s.down) this.bara(u.rig, dt, s.cast > 0 ? 3 : 1);
     }
     for (const [id, e] of this.foes) {
       const s = e.st; dec(s); s.speed = e.speed; s.wind += ((e.state === 2 ? 1 : 0) - s.wind) * Math.min(1, dt * (e.state === 2 ? 5 : 14)); if (e.flashT > 0 && (e.flashT -= dt) <= 0) e.rig.flash(false); const born = Math.min(1, (now - e.born) / 420); let k = 1 - (1 - born) ** 3;
@@ -279,10 +337,14 @@ export class Game {
     for (const d of this.drops.values()) d.spin(this.t); if (this.marker && this.markAt) this.marker.visible = !this.cine; if (this.marker?.visible) (this.marker.material as THREE.ShaderMaterial).uniforms.a.value = (0.8 + Math.sin(this.t * 2.2) * 0.2) * Math.max(0, Math.min(1, (Math.hypot(this.marker.position.x - this.me.x, this.marker.position.z - this.me.z) - 1.6) / 3));
     const T = this.target; if (T && this.ready && !this.panel) this.vfx.aim(T.x, T.z, 'type' in T ? ENEMIES[(T as EUnit).type].r : 0.5, this.t); else this.vfx.target.visible = false; const tm = this.vfx.target.material as THREE.ShaderMaterial; tm.uniforms.c.value.set(this.lock ? '#ffd35c' : '#ff5a4a').multiplyScalar(gfx.mode === 'tinggi' ? 1.8 : 1.1);
   }
+  /** Bara kecil yang lepas dari ujung tongkat dan melayang naik. */
+  private bara(r: Rig, dt: number, kali: number) { if (Math.random() > dt * kali * (gfx.mode === 'tinggi' ? 26 : gfx.mode === 'sedang' ? 15 : 6)) return; const p = r.tip.getWorldPosition(this.v), a = () => Math.random() - 0.5; this.vfx.p(p.x + a() * 0.05, p.y + a() * 0.05, p.z + a() * 0.05, a() * 0.35, 0.35 + Math.random() * 0.5, a() * 0.35, new THREE.Color(r.bara!).multiplyScalar(1.5), 0.05 + Math.random() * 0.05, 0.45 + Math.random() * 0.5); }
   private pvSt = this.st0(); private npcSt = this.st0(); private stAcc = 0;
   /** Penanda visual status: api, racun, lambat. */
   private status(u: Unit, dt: number, h: number) { if (!(u.fl & (F.burn | F.poison | F.slow))) return; this.stAcc += dt * 14; if (this.stAcc < 1) return; this.stAcc = 0; const r = () => (Math.random() - 0.5) * 0.9; for (const [f, c] of [[F.burn, '#ff7a22'], [F.poison, '#7ddc3a'], [F.slow, '#ffd45e']] as const) if (u.fl & f) this.vfx.p(u.x + r(), h * 0.5 + Math.random() * h, u.z + r(), 0, f === F.slow ? -0.3 : 1.3, 0, new THREE.Color(c).multiplyScalar(1.4), 0.24, 0.6); }
   private place(el: HTMLElement, p: [number, number] | null) { if (!p) { el.style.visibility = 'hidden'; return; } el.style.visibility = ''; el.style.transform = `translate3d(${p[0].toFixed(1)}px,${p[1].toFixed(1)}px,0) translate(-50%,-100%)`; }
+  /** Tepi bawah papan skor duel; nama petarung tidak pernah naik melewatinya. */
+  private atap = 0;
   private labels() {
     const show = !this.cine; this.lab.hidden = !show; if (!show) return; const dt = 1 / 60;
     const mk = this.markAt; this.tanda.hidden = !mk || this.panel; if (mk && !this.tanda.hidden) {
@@ -291,7 +353,19 @@ export class Game {
       this.tanda.classList.toggle('tepi', luar); (this.tanda.children[1] as SVGElement).style.display = luar ? '' : 'none'; this.tanda.lastElementChild!.textContent = `${Math.round(d)} m`; this.tanda.style.opacity = String(Math.max(0, Math.min(1, (d - 2.4) / 1.6))); this.tanda.style.transform = `translate3d(${x.toFixed(1)}px,${y.toFixed(1)}px,0) translate(-50%,-50%)`;
     }
     for (const n of this.npcs) { const p = Math.hypot(n.x - this.me.x, n.z - this.me.z) < 12 ? this.proj(n.x, 2.3, n.z) : null; this.place(n.name, p && p[0] > innerWidth * 0.17 && p[0] < innerWidth * 0.83 && p[1] > innerHeight * 0.2 ? p : null); }
-    for (const u of this.units.values()) { const y = u.fl & F.down ? 1.2 : u.rig.height + 0.25, p = this.proj(u.x, y, u.z); if (u !== this.my) { this.place(u.plate, p); (u.plate.children[1].firstElementChild as HTMLElement).style.transform = `scaleX(${Math.max(0, u.hp / u.maxHp)})`; } const em = u.plate.children[2] as HTMLElement, dn = u.fl & F.down; em.textContent = u.fl & F.off ? 'Terputus' : dn ? (u.rev > 0 ? `Menolong ${u.rev}%` : 'Pingsan, dekati untuk menolong') : ''; u.plate.classList.toggle('pingsan', !!dn); if (!u.say.hidden) { if (this.t > u.sayT) u.say.hidden = true; else this.place(u.say, p && [p[0], p[1] - (u === this.my ? 0 : 26)]); } }
+    const hub = S.world?.mode === 'hub', kam = this.eng.cam.position, pvp = S.world?.mode === 'pvp'; if (pvp && this.frame % 30 === 0) this.atap = (document.querySelector('.skor')?.getBoundingClientRect().bottom ?? 0) + 4;
+    for (const u of this.units.values()) {
+      const dn = u.fl & F.down, mine = u === this.my, d = Math.hypot(u.x - kam.x, u.z - kam.z), p = u.ada && !u.halang && (mine || !hub || d < 25) ? this.proj(u.x, dn ? 1.2 : u.rig.height + 0.25, u.z) : null;
+      if (p && pvp && !mine) p[1] = Math.max(p[1], this.atap + u.plate.offsetHeight);
+      if (!mine) {
+        this.place(u.plate, p); if (p) {
+          const a = hub ? Math.round(Math.min(1, (25 - d) / 5) * 10) / 10 : 1; if (a !== u.pudar) { u.pudar = a; u.plate.style.opacity = String(a); } if (hub && this.frame % 20 === 0) u.plate.style.zIndex = String(60 - Math.round(d));
+          if (!hub) (u.plate.children[2].firstElementChild as HTMLElement).style.transform = `scaleX(${Math.max(0, u.hp / u.maxHp)})`;
+        }
+        const ket = u.fl & F.off ? 'Terputus' : !dn ? '' : S.world?.mode === 'pvp' ? 'Tumbang' : u.rev > 0 ? `Menolong ${u.rev}%` : 'Pingsan, dekati untuk menolong'; if (ket !== u.ket) { u.ket = ket; u.plate.children[3].textContent = ket; u.plate.classList.toggle('pingsan', !!dn); }
+      }
+      if (!u.say.hidden) { if (this.t > u.sayT) u.say.hidden = true; else this.place(u.say, p && [p[0], p[1] - (mine ? 0 : u.plate.offsetHeight)]); }
+    }
     for (const e of this.foes.values()) { const d = ENEMIES[e.type], on = !e.dead && !d.boss && (e === this.target || this.t - e.hpT < 4) && e.type !== 'boneka'; e.bar.hidden = !on; if (on) { this.place(e.bar, this.proj(e.x, e.rig.height + 0.35, e.z)); (e.bar.children[1].firstElementChild as HTMLElement).style.transform = `scaleX(${Math.max(0, e.hp / e.maxHp)})`; e.bar.children[2].textContent = [e.fl & F.bind && 'Terikat', e.fl & F.slow && 'Lambat', e.fl & F.poison && 'Racun', e.fl & F.burn && 'Terbakar'].filter(Boolean).join(' · '); } }
     for (const p of this.pool) { if (p.t <= 0) continue; p.t -= dt; const k = p.t; const q = this.proj(p.x + p.dx * (1 - k), p.y + (1 - k) * 1.1, p.z); if (!q || k <= 0) { p.el.style.opacity = '0'; continue; } p.el.style.opacity = String(Math.min(1, k * 3)); p.el.style.transform = `translate3d(${q[0].toFixed(1)}px,${q[1].toFixed(1)}px,0) translate(-50%,-50%) scale(${(1 + Math.max(0, k - 0.8) * 2.4).toFixed(2)})`; }
   }

@@ -5,13 +5,17 @@ import express from 'express';
 import { Server, type Socket } from 'socket.io';
 import { armorDef, cleanLook, EQUIP_SLOTS, gearSlot, HOUSE_IDS, wandMag, type EquipSlot, type HouseId } from '../shared/data.ts';
 import { checkBinding, normalize, validStroke, type Pt } from '../shared/gesture.ts';
-import { blocked, collide, MAPS, type MapId } from '../shared/maps.ts';
+import { blocked, collide, isHub, MAPS, type MapId } from '../shared/maps.ts';
 import type { Ack } from '../shared/protocol.ts';
 import { QUESTS } from '../shared/quests.ts';
 import { ITEM_IDS, ITEMS, MOVE_SPEED, QUICK_CHAT, STIKER, SHOP_GEAR, SPELLS, TITLES, type ItemId, type SpellId } from '../shared/spells.ts';
+import { cleanName, kasar, limited, sapuBatas } from './batas.ts';
 import { addCup, createGuest, cup, GUEST_TTL, loadProfile, login, purgeGuests, readToken, resetPassword, saveProfile, setCredentials, signToken, usernameTaken, weekEnd } from './db.ts';
 import { codes, parties, Party } from './party.ts';
 import { Player } from './player.ts';
+import { aturIzin, bisukan, chat, daftarTeman, hapusTeman, jawabTeman, jumlah, laporkan, orang, pasangKabar, riwayat, sapaTeman, seorang, tambahTeman } from './sosial.ts';
+import { hub, online, pindah, pulang, tonton, worlds } from './tempat.ts';
+import { berangkat, gabungKode, hilang, jawab, kedaluwarsa, sapuJeda, sekarang, sendiri, susul, tandingUlang, tantang, tantangTim, tarik, ulangi, undang } from './undangan.ts';
 
 const RECONNECT_MS = 30_000;
 const PORT = Number(process.env.PORT ?? 3000);
@@ -24,22 +28,12 @@ app.disable('x-powered-by');
 app.set('trust proxy', 'loopback'); // di belakang Caddy/Nginx di mesin yang sama, alamat asli pemain tetap terbaca
 app.use(express.json({ limit: '32kb' }));
 
-// ---------- Validasi & pembatas laju ----------
-const BAD = /anjing|bangsat|kontol|memek|ngentot|jancok|goblok|tolol|fuck|shit|bitch|nigg|cunt/i;
-export function cleanName(raw: unknown): string | null {
-  const s = String(raw ?? '').replace(/\s+/g, ' ').trim();
-  return /^[\p{L}\p{N} _.'-]{3,16}$/u.test(s) && !BAD.test(s) ? s : null;
-}
-const hits = new Map<string, { n: number; t: number }>();
-function limited(key: string, max: number, ms: number): boolean {
-  const now = Date.now(), h = hits.get(key);
-  if (!h || now - h.t > ms) { hits.set(key, { n: 1, t: now }); return false; }
-  return ++h.n > max;
-}
-setInterval(() => { const n = Date.now(); for (const [k, h] of hits) if (n - h.t > 600_000) hits.delete(k); purgeGuests(); }, 60_000).unref();
+pasangKabar(io);
+
+setInterval(() => { sapuBatas(); sapuJeda(); purgeGuests(); }, 60_000).unref();
 
 const badCreds = (u: unknown, p: unknown): string | null =>
-  !/^[a-zA-Z0-9_]{3,16}$/.test(String(u ?? '')) || BAD.test(String(u)) ? 'Nama akun harus 3-16 huruf, angka, atau garis bawah.'
+  !/^[a-zA-Z0-9_]{3,16}$/.test(String(u ?? '')) || kasar(String(u)) ? 'Nama akun harus 3-16 huruf, angka, atau garis bawah.'
     : String(p ?? '').length < 6 || String(p).length > 72 ? 'Password minimal 6 karakter.' : null;
 
 // ---------- REST ----------
@@ -87,33 +81,15 @@ app.get('/api/sehat', (q, r) => {
 app.get('/api/room/:code', route(60, (q, r) => {
   const p = codes.get(String(q.params.code));
   if (!p) return r.json({ status: 'bubar' });
-  r.json({ status: p.locked ? 'terkunci' : p.members.length >= 4 ? 'penuh' : 'buka', host: p.host.p.name, house: p.host.p.house, n: p.members.length });
+  r.json({ status: p.locked ? 'terkunci' : p.penuh ? 'penuh' : 'buka', host: p.host.name, house: p.host.p.house, n: p.members.length });
 }));
 
 // ---------- Pemain online ----------
-const online = new Map<string, Player>();
-
+/** Angka online berubah; dikirim ke semua orang pada tick berikutnya. */
+let hitung = true;
 function leaveForGood(pl: Player) {
-  online.delete(pl.id);
-  pl.party.remove(pl);
-}
-function newHub(pl: Player, map: MapId) {
-  new Party(io, pl, map);
-  pl.send('party', pl.party.dto());
-}
-function joinRoom(pl: Player, code: string): string | null {
-  const t = codes.get(code);
-  if (!t) return 'Room itu tidak ada atau sudah bubar.';
-  if (t === pl.party) return null;
-  if (t.kicked.has(pl.id)) return 'Kamu tidak bisa masuk ke room ini lagi.';
-  if (t.locked) return 'Room sedang dikunci host.';
-  if (t.members.length >= 4) return 'Room sudah penuh (4/4).';
-  if (t.world.mode === 'pvp') return 'Room sedang duel. Coba lagi setelah selesai.';
-  if (!pl.p.house) return 'Pilih asrama dulu.';
-  pl.party.remove(pl);
-  t.add(pl);
-  for (const m of t.members) if (m !== pl) m.toast(`${pl.p.name} masuk ke room.`);
-  return null;
+  const tim = pl.party.members.filter(m => m !== pl); online.delete(pl.id); hilang(pl);
+  for (const m of tim) m.toast(`${pl.name} keluar dari permainan.`);
 }
 
 io.use((s, next) => {
@@ -130,21 +106,23 @@ io.on('connection', (sock: Socket) => {
   let pl = online.get(id);
   if (pl) {
     // Tab lama digantikan, atau pemain kembali dalam masa tenggang 30 detik.
-    if (pl.sock && pl.sock !== sock) { pl.sock.emit('replaced'); pl.sock.disconnect(true); }
-    pl.sock = sock; pl.offAt = 0;
-    sock.join(pl.party.id);
-    pl.party.dirty = true;
+    const lama = pl.sock; pl.sock = sock; pl.offAt = 0;
+    if (lama && lama !== sock) { lama.emit('replaced'); lama.disconnect(true); }
+    sock.join([pl.party.id, pl.world.id]); pl.segar();
   } else {
     const prof = loadProfile(id);
     if (!prof) { sock.disconnect(true); return; }
     pl = new Player(prof);
     pl.sock = sock; online.set(id, pl);
     pl.daily();
-    new Party(io, pl, prof.house && prof.tut >= 1 && prof.tut < 4 ? '00_aula_akademi' : '00a_mansion_gerbang');
+    new Party(io, pl);
+    // Semua orang tiba di Mansion yang sama; yang latihan pertamanya belum selesai langsung ke Aula Besar.
+    pindah(pl, hub(io, prof.house && prof.tut >= 1 && prof.tut < 4 ? '00_aula_akademi' : '00a_mansion_gerbang', prof.house), null, false);
+    sapaTeman(pl);
   }
-  const me = pl;
-  sock.emit('welcome', { profile: me.p, party: me.party.dto(), world: me.party.world.dto(me), cds: me.party.world.cdLeft(me), cup: cup() });
-  saveProfile(me.p);
+  const me = pl; hitung = true;
+  sock.emit('welcome', { profile: me.p, party: me.party.dto(), world: me.world.dto(me), cds: me.world.cdLeft(me), cup: cup(), jumlah: jumlah(), global: riwayat(me), teman: [...me.teman] });
+  me.terkirim(); saveProfile(me.p); ulangi(me);
 
   /** Bungkus handler: abaikan soket basi, batasi laju, tangkap error, balas ack. */
   const on = (ev: string, perSec: number, fn: (d: any) => unknown) => {
@@ -160,9 +138,9 @@ io.on('connection', (sock: Socket) => {
 
   // ----- Gerak & tempur -----
   sock.on('mv', (d: unknown) => {
-    if (me.sock !== sock || !Array.isArray(d) || d.length < 5 || !d.every(Number.isFinite)) return;
+    if (me.sock !== sock || me.menonton || !Array.isArray(d) || d.length < 5 || !d.every(Number.isFinite)) return;
     const [x, z, yaw, moving, seq] = d as number[];
-    const s = me.s, w = me.party.world;
+    const s = me.s, w = me.world;
     if (seq !== w.seq) return;
     me.loadTill = 0;
     const now = Date.now(), el = Math.min(1, (now - s.lastMv) / 1000);
@@ -178,10 +156,15 @@ io.on('connection', (sock: Socket) => {
   });
   on('cast', 8, d => {
     if (!(d.s in SPELLS) || !validStroke(d.pts)) return 'Gestur tidak sah.';
-    me.party.world.cast(me, d.s as SpellId, d.pts as Pt[], Number(d.ms) || 9999, d.to ?? null, Number.isFinite(d.a) ? d.a : me.s.yaw);
+    if (!me.menonton) me.world.cast(me, d.s as SpellId, d.pts as Pt[], Number(d.ms) || 9999, d.to ?? null, Number.isFinite(d.a) ? d.a : me.s.yaw);
   });
-  on('use', 4, d => { me.party.world.useItem(me, Number(d.i), d.to ?? null); });
-  on('say', 1, d => { if (Number.isInteger(d.i) && d.i >= 0 && d.i < QUICK_CHAT.length + STIKER.length) me.party.world.ev.push({ k: 'say', id, i: Number(d.i) }); });
+  on('use', 4, d => { if (!me.menonton) me.world.useItem(me, Number(d.i), d.to ?? null); });
+  on('say', 1, d => { if (!me.menonton && Number.isInteger(d.i) && d.i >= 0 && d.i < QUICK_CHAT.length + STIKER.length) me.world.ev.push({ k: 'say', id, i: Number(d.i) }); });
+  on('lambai', 1, d => {
+    const t = me.world.members.find(m => m.id === d.id); if (me.menonton || me.s.down) return;
+    me.world.ev.push({ k: 'lambai', id, ke: t?.id ?? null });
+    if (t && t !== me && !t.bisu.has(id)) t.toast(`${me.name} melambaikan tangan padamu.`);
+  });
   sock.on('lat', (cb: unknown) => { if (typeof cb === 'function') cb(); });
 
   // ----- Asrama & profil -----
@@ -196,16 +179,16 @@ io.on('connection', (sock: Socket) => {
     }
     me.setHouse(h);
   });
-  on('name', 1, d => { const n = cleanName(d.name); if (!n) return 'Nama 3-16 karakter, tanpa kata kasar.'; me.p.name = n; me.touch(); me.party.dirty = true; });
-  on('look', 4, d => { me.p.look = cleanLook(d.look); me.touch(); me.party.dirty = true; });
+  on('name', 1, d => { const n = cleanName(d.name); if (!n) return 'Nama 3-16 karakter, tanpa kata kasar.'; me.p.name = n; me.touch(); me.segar(); });
+  on('look', 4, d => { me.p.look = cleanLook(d.look); me.touch(); me.segar(); });
   on('equip', 6, d => {
     const slot = d.slot as EquipSlot;
     if (!EQUIP_SLOTS.includes(slot) || gearSlot(d.id) !== slot) return 'Perlengkapan tidak dikenal.';
     if (!me.p.owned.includes(d.id)) return 'Perlengkapan ini belum kamu miliki.';
-    if (me.party.world.mode === 'pvp') return 'Tidak bisa ganti perlengkapan saat duel.';
+    if (me.world.mode === 'pvp') return 'Tidak bisa ganti perlengkapan saat duel.';
     me.p.equip[slot] = d.id;
     me.s.def = armorDef(me.p.equip.pakaian); me.s.mag = wandMag(me.p.equip.tongkat);
-    me.touch(); me.party.dirty = true;
+    me.touch(); me.segar();
   });
   on('slot', 4, d => {
     const i = Number(d.i);
@@ -213,7 +196,7 @@ io.on('connection', (sock: Socket) => {
     me.p.slots = me.p.slots.map((s, j) => (j === i ? (d.item as ItemId | null) : s === d.item ? null : s));
     me.touch();
   });
-  on('title', 2, d => { if (!(d.id in TITLES) || !me.p.titles.includes(d.id)) return 'Gelar belum dimiliki.'; me.p.title = d.id; me.touch(); me.party.dirty = true; });
+  on('title', 2, d => { if (!(d.id in TITLES) || !me.p.titles.includes(d.id)) return 'Gelar belum dimiliki.'; me.p.title = d.id; me.touch(); me.segar(); });
   on('bind', 3, d => {
     const sp = d.spell as SpellId;
     if (!me.p.spells.includes(sp)) return 'Mantra ini belum terbuka.';
@@ -256,44 +239,74 @@ io.on('connection', (sock: Socket) => {
     return { recovery, points, cup: cup() };
   });
 
-  // ----- Room -----
+  // ----- Berpindah tempat -----
+  /** Tempat bersama: pindah sendiri. Ekspedisi: ketua mengajak timnya lewat tombol Siap. */
   on('travel', 1, d => {
     const map = d.map as MapId;
     if (!Object.hasOwn(MAPS, map)) return 'Map tidak dikenal.';
     if (!me.p.house && map !== '00a_mansion_gerbang') return 'Pilih asrama dulu.';
-    const why = me.party.canTravel(me, map);
-    if (why) return why;
-    for (const m of [...me.party.members]) if (!m.sock) leaveForGood(m);
-    me.party.travel(map, map === '05_arena_duel' ? 'pvp' : MAPS[map].tier ? 'coop' : 'hub');
+    if (map === '05_arena_duel') return 'Duel dimulai dengan menantang pemain lain.';
+    if (!isHub(map)) return berangkat(me, map) ?? {};
+    if (me.world.mode !== 'hub') { pulang(me); return; }
+    pindah(me, hub(io, map, me.p.house));
   });
+  on('pulang', 2, () => { pulang(me); });
+  on('susul', 1, () => susul(me) ?? {});
+  on('tonton', 1, d => {
+    const t = online.get(String(d.id));
+    if (me.tarung) return 'Selesaikan dulu pertarunganmu.';
+    if (!t || t.world.mode !== 'pvp' || t.world.over) return 'Duelnya sudah selesai.';
+    if (t.world !== me.world) tonton(me, t.world);
+  });
+
+  // ----- Undangan, tim, duel -----
+  const lain = (d: { id?: unknown }) => online.get(String(d.id));
+  on('undang', 2, d => { const t = lain(d); return t ? undang(me, t) ?? {} : 'Pemain itu sudah tidak online.'; });
+  on('duel', 2, d => { const t = lain(d); return t ? tantang(me, t) ?? {} : 'Pemain itu sudah tidak online.'; });
+  on('duel:tim', 2, d => tantangTim(me, lain(d) ?? null) ?? {});
+  on('duel:ulang', 2, () => tandingUlang(me) ?? {});
+  on('kartu:jawab', 4, d => jawab(me, Number(d.id), d.ya === true) ?? {});
+  on('kartu:tarik', 2, d => tarik(me, Number(d.id)) ?? {});
+  on('siap:mulai', 2, d => sekarang(me, Number(d.id)) ?? {});
   on('room:create', 1, () => {
     if (!me.p.house) return 'Pilih asrama dulu.';
-    if (!me.party.code && limited('room' + id, 6, 60_000)) return 'Terlalu sering membuat room. Tunggu sebentar.';
-    const code = me.party.open();
-    if (me.party.world.mode === 'hub' && me.party.world.map !== '06_common_room') me.party.travel('06_common_room', 'hub');
-    return { code };
+    if (!me.party.code && limited('room' + id, 6, 60_000)) return 'Terlalu sering membuat kode. Tunggu sebentar.';
+    return { code: me.party.open() };
   });
   on('room:join', 2, d => {
     if (limited('join' + id, 15, 60_000)) return 'Terlalu banyak percobaan. Tunggu sebentar.';
-    return joinRoom(me, String(d.code)) ?? {};
+    return gabungKode(me, String(d.code)) ?? {};
   });
   on('room:leave', 1, () => {
-    if (!me.party.code) return;
-    me.party.remove(me); newHub(me, '00_aula_akademi');
+    if (me.party.members.length < 2 && !me.party.code) return;
+    for (const m of me.party.members) if (m !== me) m.toast(`${me.name} keluar dari tim.`);
+    if (me.world.mode === 'coop') pulang(me);
+    sendiri(me);
   });
-  on('room:lock', 2, () => { if (me.party.host !== me) return 'Hanya host yang bisa mengunci room.'; me.party.locked = !me.party.locked; me.party.dirty = true; });
+  on('room:lock', 2, () => { if (me.party.host !== me) return 'Hanya ketua yang bisa mengunci tim.'; me.party.locked = !me.party.locked; me.party.dirty = true; });
   on('room:kick', 2, d => {
     const t = me.party.members.find(m => m.id === d.id);
     if (me.party.host !== me || !t || t === me) return 'Tidak bisa mengeluarkan pemain itu.';
-    me.party.kicked.add(t.id); me.party.remove(t);
-    if (t.sock) { newHub(t, '00_aula_akademi'); t.toast('Kamu dikeluarkan dari room oleh host.', 'buruk'); } else online.delete(t.id);
+    me.party.kicked.add(t.id); if (t.world.mode === 'coop') pulang(t); sendiri(t);
+    t.toast('Kamu dikeluarkan dari tim oleh ketua.', 'buruk');
   });
+
+  // ----- Chat, teman, dan keamanan -----
+  on('chat', 3, d => chat(me, d.ke, d.teks, d.id) ?? {});
+  on('orang', 3, d => { if (!d.id) return { orang: orang(me, d.cari) }; const o = seorang(String(d.id)); return o ? { orang: [o] } : 'Pemain itu sudah tidak online.'; });
+  on('teman:daftar', 2, () => daftarTeman(me));
+  on('teman:minta', 2, d => tambahTeman(me, String(d.id)));
+  on('teman:jawab', 3, d => jawabTeman(me, String(d.id), d.ya === true) ?? {});
+  on('teman:hapus', 2, d => { hapusTeman(me, String(d.id)); });
+  on('bisu', 3, d => bisukan(me, String(d.id), d.ya !== false) ?? {});
+  on('lapor', 1, d => laporkan(me, String(d.id), d.alasan) ?? {});
+  on('izin', 3, d => aturIzin(me, d.undang) ?? {});
 
   sock.on('disconnect', () => {
     if (me.sock !== sock) return;
-    me.sock = null; me.offAt = Date.now(); me.party.dirty = true;
+    me.sock = null; me.offAt = Date.now(); me.segar(); hitung = true;
     saveProfile(me.p, me.p.guest ? Date.now() + GUEST_TTL : null);
-    if (me.party.members.length > 1) for (const m of me.party.members) m.toast(`${me.p.name} terputus. Menunggu 30 detik.`);
+    for (const m of me.party.members) m.toast(`${me.name} terputus. Menunggu 30 detik.`);
   });
 });
 
@@ -302,10 +315,13 @@ let last = performance.now();
 setInterval(() => {
   const now = performance.now(), dt = Math.min(0.15, (now - last) / 1000);
   last = now;
-  for (const p of [...parties]) {
-    try { p.step(dt); } catch (e) { console.error('world', p.world.map, e); }
+  for (const w of [...worlds]) {
+    try { w.step(dt); if (w.tutupPada && w.t > w.tutupPada) for (const p of [...w.members, ...w.penonton]) pulang(p); } catch (e) { console.error('world', w.map, e); }
   }
-  for (const pl of [...online.values()]) if (!pl.sock && Date.now() - pl.offAt > RECONNECT_MS) leaveForGood(pl);
+  kedaluwarsa();
+  for (const pl of [...online.values()]) if (!pl.sock && Date.now() - pl.offAt > RECONNECT_MS) leaveForGood(pl); else pl.flush();
+  for (const p of parties) p.step();
+  if (hitung) { hitung = false; io.emit('jumlah', jumlah()); }
 }, 50);
 
 // ---------- Berkas klien ----------

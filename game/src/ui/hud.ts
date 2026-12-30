@@ -8,26 +8,28 @@ import { ITEMS, QUICK_CHAT, SPELLS, STIKER, xpNeed, type SpellId } from '../../s
 import { sfx } from '../audio.ts';
 import type { Game } from '../game.ts';
 import { ikon, perisai, type NamaIkon } from '../icons.ts';
-import { send } from '../net.ts';
-import { house, isHost, on, S, setting } from '../store.ts';
-import { $, clicks, drawStroke, esc, gestureSvg, nomor, toast } from './kit.ts';
+import { ask, send } from '../net.ts';
+import { bertim, house, isHost, on, rekan, S, setting } from '../store.ts';
+import { $, busy, clicks, drawStroke, esc, gestureSvg, nomor, tbl, toast } from './kit.ts';
+import { lokasi } from './sosial.ts';
 
 let G: Game, H: HTMLElement; const R = <T extends HTMLElement = HTMLElement>(c: string) => $<T>(c, H);
-const MENU: [string, NamaIkon, string, string][] = [['kodeks', 'kodeks', 'Kodeks mantra', 'C'], ['tas', 'tas', 'Tas', 'I'], ['room', 'tim', 'Room dan teman', 'T'], ['ucap', 'chat', 'Pesan cepat', 'B'], ['setelan', 'gir', 'Pengaturan', 'Esc']];
+const MENU: [string, NamaIkon, string, string][] = [['kodeks', 'kodeks', 'Kodeks mantra', 'C'], ['tas', 'tas', 'Tas', 'I'], ['tim', 'tim', 'Tim', 'T'], ['obrolan', 'chat', 'Obrolan', 'Enter'], ['setelan', 'gir', 'Pengaturan', 'Esc']];
 const bar = (c: string, lagi = false) => `<div class="bar ${c}"><i>${lagi ? '<s></s>' : ''}<u></u></i><span></span></div>`;
 export function initHud(g: Game, aksi: Record<string, (v?: string) => void>) {
   G = g; H = $('#hud');
   H.innerHTML = `
-    <div class="status"><div class="diriku"><div class="lencana"></div><div><b class="nm"></b>${bar('hp', true)}${bar('mp')}${bar('xp')}</div></div><div class="efek"></div><button class="simpan tbl kecil" data-k="simpan"></button><div class="tim"></div><div class="tujuan" hidden></div></div>
+    <div class="status"><div class="diriku"><div class="lencana"></div><div><b class="nm"></b>${bar('hp', true)}${bar('mp')}${bar('xp')}</div></div><div class="efek"></div><button class="simpan tbl kecil" data-k="simpan"></button><div class="tim"></div><button class="susul tbl kecil utama" data-k="susul" hidden></button><div class="tujuan" hidden></div></div>
     <div class="atas"><div class="boss" hidden><b></b>${bar('', true)}</div><div class="skor" hidden></div></div>
-    <div class="kananatas"><div class="menu">${MENU.map(([k, i, n, t]) => `<button data-k="${k}" aria-label="${n} (${t})" title="${n}">${ikon(i)}${S.touch ? '' : t}</button>`).join('')}</div><div class="radarbox"><canvas width="272" height="272"></canvas><div class="ping">${ikon('sinyal')}<span></span></div><button class="kode" data-k="room" hidden></button></div></div>
+    <div class="kananatas"><div class="kirimenu"><div class="menu">${MENU.map(([k, i, n, t]) => `<button data-k="${k}" aria-label="${n} (${t})" title="${n}">${ikon(i)}${S.touch ? '' : t}</button>`).join('')}</div><button class="online" data-k="orang" title="Pemain online${S.touch ? '' : ' (O)'}">${ikon('orang')}<span></span></button></div><div class="radarbox"><canvas width="272" height="272"></canvas><div class="ping">${ikon('sinyal')}<span></span></div></div></div>
     <div class="sorot"><b></b><i></i><span></span></div><div class="pesan"></div><p class="petunjuk" hidden></p>
-    <div class="ucapan" hidden><div class="kata">${QUICK_CHAT.map((q, i) => `<button data-k="bilang" data-v="${i}">${q}</button>`).join('')}</div><div class="stiker">${STIKER.map((h, i) => `<button data-k="bilang" data-v="${QUICK_CHAT.length + i}" aria-label="Lambang ${HOUSES[h].nama}">${perisai(h)}</button>`).join('')}</div></div><div class="contekan" hidden></div>
-    <div class="bawahtengah"><button class="dekat tbl" data-k="dekat" hidden></button><div class="ramuan"></div></div>
+    <div class="ucapan" hidden><div class="kata">${QUICK_CHAT.map((q, i) => `<button data-k="bilang" data-v="${i}">${q}</button>`).join('')}</div><div class="stiker">${STIKER.map((h, i) => `<button data-k="bilang" data-v="${QUICK_CHAT.length + i}" aria-label="Lambang ${HOUSES[h].nama}">${perisai(h)}</button>`).join('')}</div>${tbl('obrolan', 'Tulis pesan', { ikon: 'chat', cls: 'kecil lebar' })}</div><div class="contekan" hidden></div>
+    <div class="bawahtengah"><div class="ajak"><button class="dekat tbl" data-k="dekat" hidden></button><button class="dekat orang-dekat tbl" data-k="sapa" hidden></button></div><div class="ramuan"></div><div class="tonton" hidden><p></p><div class="baris tengah">${tbl('gantitonton', 'Ganti pemain', { ikon: 'mata', cls: 'kecil' })}${tbl('pulang', 'Selesai menonton', { utama: true, cls: 'kecil' })}</div></div></div>
     <div class="pojok"><div class="mantra"></div><div class="sampul"><button data-k="kunci" aria-label="Kunci target (R)" title="Kunci target">${ikon('sasaran')}<span>Kunci</span>${S.touch ? '' : '<kbd>R</kbd>'}</button><button data-k="jarak" aria-label="Jarak kamera" title="Jarak kamera">${ikon('kamera')}<span>Jarak</span></button><button data-k="contek" aria-label="Contekan gestur (V)" title="Contekan gestur">${ikon('gulungan')}<span>Gestur</span>${S.touch ? '' : '<kbd>V</kbd>'}</button></div><div id="pad"></div></div>`;
   g.input.pad = $('#pad'); document.body.classList.toggle('tanpa-contek', !S.set.contek);
-  clicks(H, { ...Object.fromEntries(Object.entries(aksi).map(([k, f]) => [k, (v: string) => f(v)])), ucap: () => { R('.ucapan').hidden = !R('.ucapan').hidden; }, bilang: v => { send('say', { i: Number(v) }); R('.ucapan').hidden = true; }, kunci: () => g.toggleLock(), contek: () => peek(), intip: v => intip(v as SpellId), dekat: () => aksi.interaksi(), ramu: v => g.useSlot(Number(v)) });
-  on('hud', full); on('party', full); on('tik', tick); on('stage', stage); on('dekat', near); on('kunci', b => $('[data-k=kunci]', H).classList.toggle('aktif', !!b)); on('ping', ping);
+  clicks(H, { ...Object.fromEntries(Object.entries(aksi).map(([k, f]) => [k, (v: string) => f(v)])), bilang: v => { send('say', { i: Number(v) }); R('.ucapan').hidden = true; }, kunci: () => g.toggleLock(), contek: () => peek(), intip: v => intip(v as SpellId), dekat: () => aksi.interaksi(), ramu: v => g.useSlot(Number(v)), sapa: () => aksi.sapa(), susul: (_v, b) => busy(b, () => ask('susul')), gantitonton: () => g.gantiTonton(), pulang: (_v, b) => busy(b, () => ask('pulang')) });
+  const angka = () => { R('.online span').textContent = `${S.jumlah} online`; }; on('jumlah', n => { S.jumlah = n; angka(); }); on('welcome', angka); on('tonton', tontonan);
+  on('hud', full); on('party', full); on('panel', () => setTimeout(() => near(G.near))); on('tik', tick); on('stage', stage); on('dekat', near); on('kunci', b => $('[data-k=kunci]', H).classList.toggle('aktif', !!b)); on('ping', ping);
   on('luka', () => { H.classList.add('luka'); setTimeout(() => H.classList.remove('luka'), 90); }); on('perfect', () => banner('Perfect Cast', '', 'sempurna')); on('kombo', n => banner(n, 'Kombo mantra'));
   on('rapal', r => { live = null; if (r.ok) { hantu = null; if (r.spell === 'lumen_bolt') pernahV = true; } say(r.teks, r.ok ? (r.spell ? SPELLS[r.spell as SpellId].warna : '') : null); strokes.push({ p: r.pts, t: performance.now(), ok: r.ok, c: r.ok ? SPELLS[r.spell as SpellId].warna : '#a9adab' }); }); on('gagal', m => say(m, null));
   on('fail', m => { say(m, null); sfx('goyah'); }); on('gores', p => { live = p; }); on('ambil', i => toast(`${ITEMS[i as keyof typeof ITEMS].nama} masuk ke tas`, 'baik'));
@@ -60,11 +62,12 @@ export function peek() {
 function full() {
   const p = S.p; if (!p) return; const h = house(), r = document.documentElement.style; r.setProperty('--rumah', h.warnaUtama); r.setProperty('--aksen', h.warnaAksen); r.setProperty('--cahaya', h.warnaCahaya);
   R('.lencana').innerHTML = perisai(p.house) + nomor(p.level); R('.lencana').title = `Tingkat ${p.level}`; R('.nm').textContent = p.name; R('.xp u').style.transform = `scaleX(${p.level >= 20 ? 1 : p.xp / xpNeed(p.level)})`;
-  const g = R('.simpan'); g.hidden = !p.guest || !p.house; g.innerHTML = `Daftar & Simpan Progres${p.pending ? ` (${p.pending} poin)` : ''}`;
+  const g = R('.simpan'); g.hidden = !p.guest || !p.house; g.innerHTML = `${S.touch ? 'Simpan progres' : 'Daftar & Simpan Progres'}${p.pending ? ` (${p.pending} poin)` : ''}`;
   R('.mantra').innerHTML = p.spells.map(s => `<button data-k="intip" data-v="${s}" data-s="${s}" class="${p.gestures[s] ? '' : 'belum'}" aria-label="${SPELLS[s].nama}, lihat gesturnya" title="${SPELLS[s].nama}"><span class="lam">${ikon(s)}<b></b></span><span class="gor" style="color:${SPELLS[s].warna}">${p.gestures[s] ? gestureSvg(p.gestures[s][0], SPELLS[s].warna) : ''}</span></button>`).join('');
   R('.ramuan').innerHTML = p.slots.map((s, i) => { const n = s ? p.items[s] ?? 0 : 0; return `<button data-k="ramu" data-v="${i}" class="${n ? '' : 'kosong'}" title="${s ? ITEMS[s].nama : 'Kosong'}" aria-label="${s ? `${ITEMS[s].nama}, ${n} buah` : 'Slot ramuan kosong'}">${S.touch ? '' : `<em>${i + 1}</em>`}${s ? `${ikon(s)}<b>${n}</b>` : ''}</button>`; }).join('');
-  const t = S.party, o = t?.members.filter(m => m.id !== p.id) ?? []; R('.tim').innerHTML = o.map(m => `<div data-id="${m.id}">${perisai(m.house)}<b>${esc(m.name)}</b>${bar('hp')}</div>`).join(''); for (const d of H.querySelectorAll<HTMLElement>('.tim > div > .bar')) d.style.gridColumn = '2';
-  const k = $<HTMLElement>('.kode', H); k.hidden = !t?.code; k.textContent = t?.code ? `Room ${t.code}` : ''; $('[data-k=kodeks]', H).classList.toggle('baru', p.spells.some(s => !p.gestures[s])); goal();
+  // Teman satu tim: HP saat bertarung di tempat yang sama, selain itu tempatnya
+  const t = S.party, w = S.world, laga = !!w && w.mode !== 'hub', o = t?.members.filter(m => m.id !== p.id) ?? []; R('.tim').innerHTML = o.map(m => `<div data-id="${m.id}">${perisai(m.house)}<b>${esc(m.name)}${m.id === t!.host ? ikon('mahkota') : ''}</b>${laga && S.warga.has(m.id) ? bar('hp') : `<small>${m.online ? (S.warga.has(m.id) ? 'Di tempat yang sama' : lokasi(m.di)) : 'Terputus'}</small>`}</div>`).join('');
+  const ms = t?.misi, sl = R('.susul'); sl.hidden = !ms?.susul || ms.ikut.includes(p.id) || w?.mode !== 'hub'; if (ms) sl.textContent = `Susul ke ${MAPS[ms.map].nama.replace('&', 'dan')}`; $('[data-k=kodeks]', H).classList.toggle('baru', p.spells.some(s => !p.gestures[s])); tontonan(); goal();
 }
 /** Pelacak tujuan + penanda di dunia. */
 function goal() {
@@ -72,13 +75,13 @@ function goal() {
   if (w.mode === 'hub') {
     const act = QUESTS.filter(q => p.quests[q.id] && !p.quests[q.id].done);
     if (p.tut === 0) { t = TUTORIAL[0]; at = G.saran; }
-    else if (p.tut < 4 && S.party?.code) { t = 'Gambar huruf V untuk menembakkan Lumen Bolt'; sub = isHost() ? 'Pilih ekspedisi lewat Meja Waystone' : 'Host memilih tujuan lewat Meja Waystone'; }
+    else if (p.tut < 4 && bertim()) { t = 'Gambar huruf V untuk menembakkan Lumen Bolt'; sub = isHost() ? 'Pilih ekspedisi lewat Waystone di Aula Besar' : 'Ketua timmu memilih ekspedisinya'; }
     else if (p.tut < 4 && map !== '00_aula_akademi') { t = 'Pergi ke Aula Besar untuk latihan pertama'; const e = MAPS[map].interact.find(i => i.arg === '00_aula_akademi'); at = e ? [e.x, e.z] : null; }
     else if (p.tut === 1) { t = TUTORIAL[1]; sub = `${p.quests._latihan?.n ?? 0} dari 3`; at = DUMMIES[0]; } else if (p.tut < 4) t = TUTORIAL[p.tut];
     else if (act.length) { const q = act[0], g = questGoal(q, p.house); t = `${g.teks}`; sub = `${q.judul}, ${p.quests[q.id].n} dari ${g.n}. Berangkat lewat Waystone`; }
     else if (QUESTS.some(q => !p.quests[q.id] && p.cleared >= q.tier - 1)) { const q = QUESTS.filter(x => !p.quests[x.id] && p.cleared >= x.tier - 1).sort((a, b) => Number(b.mentor === p.house) - Number(a.mentor === p.house))[0]; t = `Temui ${HOUSES[q.mentor].mentor}`; sub = `Belajar ${SPELLS[q.spell].nama}`; if (map === '00_aula_akademi') at = MENTOR_POS[q.mentor]; }
-    else t = p.cleared < 4 ? 'Buka Waystone untuk ekspedisi berikutnya' : 'Tantang temanmu di Arena Duel lewat Waystone';
-    if (S.party?.code && !isHost() && p.tut >= 4) sub = 'Host memilih tujuan tim';
+    else t = p.cleared < 4 ? 'Buka Waystone untuk ekspedisi berikutnya' : 'Tantang pemain lain duel lewat tombol Sapa';
+    if (bertim() && !isHost() && p.tut >= 4) sub = 'Ketua timmu memilih ekspedisinya';
     if (!at && p.tut >= 4 && t && !MAPS[map].interact.some(i => i.aksi === 'waystone')) { const e = MAPS[map].interact.find(i => i.arg === '00_aula_akademi'); if (e) { at = [e.x, e.z]; sub = t; t = 'Menuju Aula Besar'; } }
   } else if (w.mode === 'coop') { const s = G.stage; if (s && !s.boss) { t = s.wave ? `Gelombang ${s.wave} dari ${s.waves}` : 'Bersiap'; const n = [...G.foes.values()].filter(e => !e.dead).length; sub = s.wave && n ? `${n} musuh tersisa` : s.text; } else if (s?.boss) { t = 'Kalahkan boss'; sub = 'Hindari zona merah di lantai'; } }
   box.hidden = !t; const h = `${ikon('sasaran')}<b>${t}</b>${sub ? `<small>${sub}</small>` : ''}`; if (box.dataset.h !== h) { box.dataset.h = h; box.innerHTML = h; } if (!at !== !G.markAt || (at && G.markAt && (at[0] !== G.markAt[0] || at[1] !== G.markAt[1]))) if (!G.cine) G.mark(at);
@@ -90,20 +93,25 @@ function goal() {
 export const refreshGoal = goal;
 let lastStage = '';
 function stage(s: StageDTO) {
-  const w = S.world; if (!w) return; const sk = R('.skor'); sk.hidden = w.mode !== 'pvp';
-  if (w.mode === 'pvp') { const sc = s.score ?? [0, 0], tm = (n: number) => perisai(S.party?.members.find(m => m.team === n)?.house); sk.innerHTML = `${tm(0)}<div>${sc[0]} : ${sc[1]}<small>${esc(s.tajuk ?? '')}</small></div>${tm(1)}`; }
+  const w = S.world; if (!w) return; const sk = R('.skor'); sk.hidden = w.mode !== 'pvp'; document.body.classList.toggle('duel', !sk.hidden);
+  if (w.mode === 'pvp') { const sc = s.score ?? [0, 0], tm = (n: number) => { const L = [...S.warga.values()].filter(m => m.team === n); return `<span class="pihak">${perisai(L[0]?.house)}<em>${esc(L.map(m => m.name).join(', '))}</em></span>`; }; sk.innerHTML = `${tm(0)}<div>${sc[0]} : ${sc[1]}<small>${esc(s.tajuk ?? '')}</small>${s.penonton ? `<small class="mata">${ikon('mata')}${s.penonton} menonton</small>` : ''}</div>${tm(1)}`; }
   const key = w.seq + s.text + s.wave; if (key !== lastStage && s.text && w.mode !== 'hub') { lastStage = key; if (!s.boss) banner(w.mode === 'pvp' ? s.text : s.wave ? `Gelombang ${s.wave}` : MAPS[w.map].nama.replace('&', 'dan'), w.mode === 'pvp' ? s.tajuk ?? '' : s.wave ? `dari ${s.waves}` : 'Kalahkan semua musuh, lalu hadapi boss-nya'); } goal();
 }
-function near(i: { label: string; aksi: string; arg?: string } | null) { const b = R('.dekat'); b.hidden = !i || G.panel; if (!i) return; const l = i.aksi === 'pintu' ? `Pintu ${HOUSES[i.arg!].nama}` : i.aksi === 'mentor' ? `Bicara dengan ${HOUSES[i.arg!].mentor}` : i.aksi === 'toko' ? 'Belanja di Tuan Garrick Hollow' : i.label; b.innerHTML = `${S.touch ? ikon('tangan') : '<kbd>F</kbd>'}<span>${l}</span>`; }
+function near(i: { label: string; aksi: string; arg?: string } | null) {
+  const o = G.orang, s = R('.orang-dekat'); s.hidden = !o || G.panel; if (o) s.innerHTML = `${S.touch ? ikon('orang') : `<kbd>${i ? 'G' : 'F'}</kbd>`}<span>Sapa ${esc(S.warga.get(o.id)?.name ?? '')}</span>`;
+  const b = R('.dekat'); b.hidden = !i || G.panel; if (!i) return; const l = i.aksi === 'pintu' ? `Pintu ${HOUSES[i.arg!].nama}` : i.aksi === 'mentor' ? `Bicara dengan ${HOUSES[i.arg!].mentor}` : i.aksi === 'toko' ? 'Belanja di Tuan Garrick Hollow' : i.label; b.innerHTML = `${S.touch ? ikon('tangan') : '<kbd>F</kbd>'}<span>${l}</span>`;
+}
+/** Bilah bawah untuk penonton duel. */
+function tontonan() { const u = S.world?.tonton ? G.lihat() : null, m = u && S.warga.get(u.id), t = R('.tonton'); t.hidden = !S.world?.tonton; $('p', t).innerHTML = m ? `Menonton <b>${esc(m.name)}</b>` : 'Menunggu para petarung'; }
 function ping() { const e = R('.ping'), n = S.ping, c = n > 180 ? ['#f0826e', '#7c3227'] : n > 90 ? ['#f2cf6e', '#8a6a2a'] : ['#8fce8a', '#3f7a45']; const k = $('.ic', e) as unknown as SVGElement; k.style.setProperty('--ia', c[0]); k.style.setProperty('--ib', c[0]); $('span', e).textContent = `${n} ms${n > 180 ? ', lambat' : ''}`; }
 let gi = 0; const EF: [number, NamaIkon, string][] = [[F.shield, 'aegis_ward', 'Perisai'], [F.ward, 'ward_tonic', 'Kebal 40%'], [F.burn, 'terbakar', 'Terbakar'], [F.poison, 'racun', 'Racun'], [F.slow, 'lambat', 'Lambat'], [F.bind, 'umbra_bind', 'Terikat'], [F.sandbox, 'mana', 'Mana tak terbatas']];
 let ef = '', hp0 = 0;
 function tick() {
-  strokeLayer(); const u = G.my, p = S.p; H.hidden = !G.ready; H.classList.toggle('sembunyi', !!G.cine); if (!u || !p || H.hidden || G.cine) return; const X = (e: HTMLElement, k: number) => { e.style.transform = `scaleX(${Math.max(0, Math.min(1, k)).toFixed(3)})`; };
+  strokeLayer(); const u = G.my, p = S.p, nonton = !!S.world?.tonton; H.hidden = !G.ready; H.classList.toggle('sembunyi', !!G.cine); document.body.classList.toggle('menonton', nonton && G.ready); if (nonton && G.ready && gi++ % 10 === 0) { tontonan(); radar(); } if (!u || !p || H.hidden || G.cine) return; const X = (e: HTMLElement, k: number) => { e.style.transform = `scaleX(${Math.max(0, Math.min(1, k)).toFixed(3)})`; };
   const h = u.hp / u.maxHp; X(R('.hp u'), h); if (u.hp !== hp0) { X(R('.hp s'), h); hp0 = u.hp; } X(R('.mp u'), u.mp / 100); R('.hp span').textContent = `${u.hp} / ${u.maxHp}`; R('.mp span').textContent = String(u.mp); const dn = !!(u.fl & F.down); H.classList.toggle('gawat', !dn && h < 0.28); H.classList.toggle('pingsan', dn);
   const e = EF.filter(([f]) => u.fl & f).map(x => `<span>${ikon(x[1])}${x[2]}</span>`).join('') + (dn ? `<span>${ikon('hati')}${S.world?.mode !== 'pvp' && (S.party?.members.length ?? 1) > 1 ? 'Pingsan. Tunggu temanmu menolong' : 'Pingsan'}</span>` : ''); if (e !== ef) R('.efek').innerHTML = ef = e;
   const n = performance.now(); for (const d of H.querySelectorAll<HTMLElement>('.mantra button')) { const s = d.dataset.s as SpellId, l = u.fl & F.sandbox ? 0 : Math.max(0, (S.cds[s] ?? 0) - n), lam = d.firstElementChild as HTMLElement, tx = l > 950 ? String(Math.ceil(l / 1000)) : ''; lam.style.setProperty('--k', String(Math.min(1, l / 1000 / SPELLS[s].cd))); if (lam.lastElementChild!.textContent !== tx) lam.lastElementChild!.textContent = tx; if (l > 0) d.dataset.cd = '1'; else if (d.dataset.cd) { delete d.dataset.cd; d.classList.remove('siap'); void d.offsetWidth; d.classList.add('siap'); } d.classList.toggle('kurang', !(u.fl & F.sandbox) && u.mp < SPELLS[s].mp); }
-  for (const d of H.querySelectorAll<HTMLElement>('.tim > div')) { const m = G.units.get(d.dataset.id!); if (!m) continue; X($('u', d), m.hp / m.maxHp); d.classList.toggle('pingsan', !!(m.fl & F.down)); }
+  for (const d of H.querySelectorAll<HTMLElement>('.tim > div')) { const m = G.units.get(d.dataset.id!); const q = m && $('u', d); if (!m || !q) continue; X(q, m.hp / m.maxHp); d.classList.toggle('pingsan', !!(m.fl & F.down)); }
   const b = [...G.foes.values()].find(x => ENEMIES[x.type].boss && !x.dead), bb = R('.boss'); bb.hidden = !b; if (b) { $('b', bb).textContent = ENEMIES[b.type].nama; X($('u', bb), b.hp / b.maxHp); X($('s', bb), b.hp / b.maxHp); }
   if (gi++ % 4 === 0) { radar(); if (S.world?.mode === 'coop' || p.tut < 4) goal(); }
 }
@@ -115,7 +123,7 @@ function radar() {
   for (const [a, b, r] of m.circles) dot(a, b, r * k, '#cdb27c30'); for (const [a, b, hx, hz] of m.boxes) { x.fillStyle = '#cdb27c30'; x.fillRect(C + (a - hx) * k, C + (b - hz) * k, hx * 2 * k, hz * 2 * k); }
   if (S.world?.mode === 'hub') for (const i of m.interact) poli(i.x, i.z, 7, 4, '#d9c08f'); for (const d of G.drops.values()) dot(d.x, d.z, 6, ITEMS[d.item].warna); if (G.markAt) poli(...G.markAt, 17, 8, '#ffe39a', 0.36);
   for (const e of G.foes.values()) if (!e.dead && e.type !== 'boneka') ENEMIES[e.type].boss ? poli(e.x, e.z, 17, 12, '#e06ad0', 0.6) : poli(e.x, e.z, 10, 3, '#f0826e');
-  for (const u of G.units.values()) if (u !== G.my) { const dn = u.fl & F.down; if (dn) { if ((performance.now() / 260) % 2 < 1) { dot(u.x, u.z, 15, '#ff5a4a'); x.fillStyle = '#fff'; const [a, b] = P(u.x, u.z); x.fillRect(a - 2, b - 8, 4, 16); x.fillRect(a - 8, b - 2, 16, 4); } } else { dot(u.x, u.z, 10, '#10161c'); dot(u.x, u.z, 8, HOUSES[u.house]?.warnaCahaya ?? '#fff'); } }
+  for (const u of G.units.values()) if (u !== G.my) { const dn = u.fl & F.down; if (dn) { if ((performance.now() / 260) % 2 < 1) { dot(u.x, u.z, 15, '#ff5a4a'); x.fillStyle = '#fff'; const [a, b] = P(u.x, u.z); x.fillRect(a - 2, b - 8, 4, 16); x.fillRect(a - 8, b - 2, 16, 4); } } else { const w = HOUSES[u.house]?.warnaCahaya ?? '#fff'; if (S.world?.mode !== 'hub' || rekan(u.id)) { dot(u.x, u.z, 11, '#10161c'); dot(u.x, u.z, 8.5, w); } else if (u.ada) dot(u.x, u.z, 5, w + 'c0'); } }
   const [a, b] = P(G.me.x, G.me.z); x.save(); x.translate(a, b); x.rotate(Math.PI - G.eng.yaw); const gr = x.createRadialGradient(0, 0, 4, 0, 0, 64); gr.addColorStop(0, '#fff6df66'); gr.addColorStop(1, '#fff6df00'); x.fillStyle = gr; x.beginPath(); x.moveTo(0, 0); x.lineTo(-34, -56); x.lineTo(34, -56); x.fill(); x.rotate(G.eng.yaw - G.me.yaw); x.fillStyle = '#fff'; x.strokeStyle = '#10161c'; x.lineWidth = 2; x.beginPath(); x.moveTo(0, -14); x.lineTo(10, 10); x.lineTo(0, 5); x.lineTo(-10, 10); x.closePath(); x.fill(); x.stroke(); x.restore(); x.restore();
   x.strokeStyle = '#cdb27c'; x.lineWidth = 3; x.beginPath(); x.arc(C, C, Rr, 0, 7); x.stroke(); x.strokeStyle = '#8f7a53'; x.lineWidth = 1.5; x.beginPath(); x.arc(C, C, Rr - 6, 0, 7); x.stroke(); for (let i = 0; i < 4; i++) { const t = (i * Math.PI) / 2, p = C + Math.cos(t) * Rr, q = C + Math.sin(t) * Rr; x.beginPath(); for (const [d, e] of [[0, -11], [7, 0], [0, 11], [-7, 0]]) x.lineTo(p + (i % 2 ? d : e), q + (i % 2 ? e : d)); x.closePath(); x.fillStyle = '#e9d6a8'; x.fill(); x.strokeStyle = '#18212a'; x.lineWidth = 2; x.stroke(); }
 }

@@ -16,13 +16,13 @@ export class Input {
     for (const t of ['pointerup', 'pointercancel'] as const) el.addEventListener(t, e => this.up(e));
     el.addEventListener('contextmenu', e => e.preventDefault());
     el.addEventListener('wheel', e => { e.preventDefault(); if (this.on) h.zoom(Math.sign(e.deltaY) * 0.7); }, { passive: false });
-    addEventListener('keydown', e => { if ((e.target as HTMLElement).closest?.('input,select,textarea')) return; const k = e.code; if (!e.repeat) h.key(k); if (this.on) { this.keys.add(k); if (/^(Arrow|Space|Tab)/.test(k)) e.preventDefault(); } });
+    addEventListener('keydown', e => { if ((e.target as HTMLElement).closest?.('input,select,textarea')) return; const k = e.code; if (!e.repeat) h.key(k); if (this.on) { this.keys.add(k); if (/^(Arrow|Space|Tab|Enter|NumpadEnter)/.test(k)) e.preventDefault(); } });
     addEventListener('keyup', e => this.keys.delete(e.code)); addEventListener('blur', () => this.reset());
   }
   reset() { this.keys.clear(); this.role.clear(); this.pts = []; this.cam = null; this.joy = { x: 0, y: 0 }; this.stick.classList.remove('aktif'); this.knob.style.transform = ''; }
   enable(b: boolean) { if (this.on && !b) { if (this.pts.length) this.hooks.strokeEnd([], 0); this.reset(); } this.on = b; }
   private zone(e: PointerEvent): 'stick' | 'pad' | 'cam' {
-    if (e.pointerType !== 'touch') return e.button === 2 || e.button === 1 ? 'cam' : 'pad';
+    if (S.world?.tonton) return 'cam'; if (e.pointerType !== 'touch') return e.button === 2 || e.button === 1 ? 'cam' : 'pad';
     const r = this.pad.getBoundingClientRect(), m = 14; if (e.clientX > r.left - m && e.clientX < r.right + m && e.clientY > r.top - m) return 'pad';
     const x = S.set.kidal ? innerWidth - e.clientX : e.clientX; return x < innerWidth * 0.42 && e.clientY > innerHeight * 0.36 ? 'stick' : 'cam';
   }

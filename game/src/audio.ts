@@ -66,6 +66,7 @@ const FX = {
   kalah: () => { [440, 415, 349, 262].forEach((f, i) => tone(f, 'triangle', i * 0.32, 0.95, 0.13, { w: true })); },
   langkah: () => { noise(0, 0.055, 0.045, 'lowpass', 900 + Math.random() * 400, 260); },
   koin: () => { bell(1568, 0, 0.09, 0.4); bell(2093, 0.07, 0.09, 0.6); },
+  undangan: () => { bell(659, 0, 0.13, 0.7); bell(880, 0.12, 0.13, 0.7); bell(1319, 0.24, 0.11, 1.1); },
   chat: () => { tone(880, 'sine', 0, 0.09, 0.12); tone(1175, 'sine', 0.08, 0.13, 0.12); },
 } satisfies Record<string, (at?: number) => void>;
 export type Sfx = keyof typeof FX;

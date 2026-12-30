@@ -106,6 +106,7 @@ const PERINTAH = {
   restart: async () => { if (await sehat()) await stop(); await start(); },
   build: async () => { siap(); build(); if (await sehat()) { await stop(); await start(); } },
   log: () => console.log(akhirLog(40)),
+  laporan: () => { spawnSync(process.execPath, [path.join(import.meta.dirname, 'laporan.mjs'), ...process.argv.slice(3)], { stdio: 'inherit', windowsHide: true }); },
   buka: async () => { await start(); if (WIN) spawn('explorer', [`http://localhost:${PORT}`], { detached: true, stdio: 'ignore' }).unref(); },
 };
 const pilih = PERINTAH[process.argv[2]]; if (!pilih) gagal(`Perintah: ${Object.keys(PERINTAH).filter(k => k !== 'penjaga' && k !== 'siap').join(', ')}`);

@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Preview Model 3D GLB — Karakter 01 Kaelen Ashford (Mixamo Rig)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #0b0f19; color: #f1f5f9; font-family: 'Segoe UI', system-ui, sans-serif; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+    header { padding: 10px 16px; background: #121a2b; border-bottom: 1px solid rgba(234,179,8,0.4); display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+    h1 { font-size: 1rem; color: #fde68a; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    button { padding: 6px 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.15); background: #1d273f; color: #f1f5f9; font-weight: 600; font-size: 0.8rem; cursor: pointer; }
+    button.active { background: rgba(234,179,8,0.22); border-color: #eab308; color: #fde68a; }
+    #view { flex: 1; position: relative; }
+    #hud { position: absolute; left: 14px; bottom: 14px; background: rgba(11,15,25,0.86); border: 1px solid rgba(234,179,8,0.35); border-radius: 10px; padding: 10px 14px; font-size: 0.8rem; line-height: 1.5; max-width: 420px; }
+    #hud strong { color: #fde68a; }
+    #err { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); background: rgba(127,29,29,0.92); border: 1px solid #ef4444; padding: 8px 14px; border-radius: 8px; font-size: 0.82rem; display: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>✦ Preview Model 3D GLB — Karakter 01 Kaelen Ashford</h1>
+    <div class="controls">
+      <button id="btn-nowand" class="active">File 1: Tanpa Tongkat (Pose T)</button>
+      <button id="btn-wand">File 2: Memegang Tongkat</button>
+      <button id="btn-skel">Tampilkan Tulang Mixamo</button>
+      <button id="btn-wire">Wireframe</button>
+      <button id="btn-wave">Tes Gerak Tangan (Rig)</button>
+    </div>
+  </header>
+  <div id="view">
+    <div id="err"></div>
+    <div id="hud">Memuat model GLB...</div>
+  </div>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/loaders/GLTFLoader.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js"></script>
+  <script>
+    const wrap = document.getElementById('view');
+    const hud = document.getElementById('hud');
+    const err = document.getElementById('err');
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x111726);
+    const camera = new THREE.PerspectiveCamera(38, wrap.clientWidth / wrap.clientHeight, 0.05, 50);
+    camera.position.set(0, 1.15, 2.75);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.setSize(wrap.clientWidth, wrap.clientHeight);
+    renderer.outputEncoding = THREE.sRGBEncoding;
+    wrap.appendChild(renderer.domElement);
+
+    const controls = new THREE.OrbitControls(camera, renderer.domElement);
+    controls.target.set(0, 0.92, 0);
+    controls.enableDamping = true;
+
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x2a3350, 1.15));
+    const dl = new THREE.DirectionalLight(0xfff5e0, 1.1);
+    dl.position.set(2.5, 4, 3);
+    scene.add(dl);
+    const rim = new THREE.DirectionalLight(0x60a5fa, 0.65);
+    rim.position.set(-2.5, 2, -3);
+    scene.add(rim);
+
+    const grid = new THREE.GridHelper(4, 16, 0xeab308, 0x263148);
+    scene.add(grid);
+
+    const loader = new THREE.GLTFLoader();
+    let currentObj = null, skelHelper = null, showSkel = false, wire = false, testWave = false;
+    let bones = {};
+
+    function loadModel(file, label) {
+      err.style.display = 'none';
+      hud.innerHTML = 'Memuat <strong>' + file + '</strong>...';
+      if (currentObj) { scene.remove(currentObj); currentObj = null; }
+      if (skelHelper) { scene.remove(skelHelper); skelHelper = null; }
+      bones = {};
+      loader.load('./' + file, gltf => {
+        currentObj = gltf.scene;
+        let tris = 0, boneCount = 0;
+        currentObj.traverse(o => {
+          if (o.isMesh) {
+            const g = o.geometry;
+            tris += g.index ? g.index.count / 3 : g.attributes.position.count / 3;
+            o.material.wireframe = wire;
+          }
+          if (o.isBone) {
+            boneCount++;
+            bones[o.name] = o;
+          }
+        });
+        const box = new THREE.Box3().setFromObject(currentObj);
+        const sz = box.getSize(new THREE.Vector3());
+        currentObj.position.y -= box.min.y;
+        scene.add(currentObj);
+        skelHelper = new THREE.SkeletonHelper(currentObj);
+        skelHelper.visible = showSkel;
+        scene.add(skelHelper);
+        hud.innerHTML =
+          '<strong>' + label + '</strong><br>' +
+          'File: <code>' + file + '</code><br>' +
+          'Segitiga: <strong>' + Math.round(tris).toLocaleString() + '</strong> • Tinggi: <strong>' + sz.y.toFixed(2) + ' m</strong><br>' +
+          'Rangka Mixamo: <strong>' + boneCount + ' tulang</strong> (siap digerakkan kode!)';
+      }, undefined, e => {
+        err.style.display = 'block';
+        err.innerHTML = 'Catatan: Browser memblokir baca file GLB lewat <code>file://</code>. Jalankan lewat server lokal (mis. <code>npx serve</code> di folder <code>model_3d</code>) atau langsung impor file <code>.glb</code> ke proyek game Anda.';
+        hud.innerHTML = 'File GLB siap dipakai di engine game (Three.js / Unity / Godot / Blender).';
+      });
+    }
+
+    document.getElementById('btn-nowand').onclick = e => {
+      e.target.classList.add('active'); document.getElementById('btn-wand').classList.remove('active');
+      loadModel('01_kaelen_ashford_tanpa_tongkat.glb', 'Kaelen Ashford — Tanpa Tongkat (Pose T)');
+    };
+    document.getElementById('btn-wand').onclick = e => {
+      e.target.classList.add('active'); document.getElementById('btn-nowand').classList.remove('active');
+      loadModel('01_kaelen_ashford_dengan_tongkat.glb', 'Kaelen Ashford — Memegang Tongkat');
+    };
+    document.getElementById('btn-skel').onclick = e => {
+      showSkel = !showSkel; e.target.classList.toggle('active', showSkel);
+      if (skelHelper) skelHelper.visible = showSkel;
+    };
+    document.getElementById('btn-wire').onclick = e => {
+      wire = !wire; e.target.classList.toggle('active', wire);
+      if (currentObj) currentObj.traverse(o => { if (o.isMesh) o.material.wireframe = wire; });
+    };
+    document.getElementById('btn-wave').onclick = e => {
+      testWave = !testWave; e.target.classList.toggle('active', testWave);
+    };
+
+    const clock = new THREE.Clock();
+    function tick() {
+      requestAnimationFrame(tick);
+      const t = clock.getElapsedTime();
+      if (testWave && bones['mixamorig:RightArm'] && bones['mixamorig:RightForeArm']) {
+        bones['mixamorig:RightArm'].rotation.z = -0.35 + Math.sin(t * 4) * 0.25;
+        bones['mixamorig:RightForeArm'].rotation.y = Math.sin(t * 4) * 0.35;
+      }
+      controls.update();
+      renderer.render(scene, camera);
+    }
+    window.onresize = () => {
+      camera.aspect = wrap.clientWidth / wrap.clientHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(wrap.clientWidth, wrap.clientHeight);
+    };
+    loadModel('01_kaelen_ashford_tanpa_tongkat.glb', 'Kaelen Ashford — Tanpa Tongkat (Pose T)');
+    tick();
+  </script>
+</body>
+</html>

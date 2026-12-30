@@ -1,12 +1,12 @@
+import type { Server } from 'socket.io';
 import { HOUSES, type HouseId } from '../shared/data.ts';
 import { ATK_GAP, ENEMIES, inZone, LOOT, SCALING, WAVES, type Atk, type EnemyDef, type Zone } from '../shared/enemies.ts';
 import { bestScore, normalize, PERFECT_MS, PERFECT_SCORE, TOLERANCE, type Pt } from '../shared/gesture.ts';
 import { blocked, collide, DUMMIES, EXPEDITIONS, MAPS, PRACTICE, type MapDef, type MapId } from '../shared/maps.ts';
 import { BOSS_SPELL } from '../shared/quests.ts';
-import { F, type BRow, type ERow, type GameEvent, type Mode, type PRow, type ResultDTO, type StageDTO, type WorldDTO } from '../shared/protocol.ts';
+import { F, type BRow, type ERow, type GameEvent, type Mode, type PRow, type ResultDTO, type StageDTO, type WargaDTO, type WorldDTO } from '../shared/protocol.ts';
 import { DASH_DIST, ITEM_IDS, masteryLevel, LUMEN_REFUND, MP_REGEN, REVIVE_RANGE, REVIVE_TIME, SPELLS, TARGET_RANGE, type ItemId, type SpellId } from '../shared/spells.ts';
-import type { Party } from './party.ts';
-import type { Player } from './player.ts';
+import type { Player, Titik } from './player.ts';
 
 interface Enemy {
   kind: 'e'; id: number; type: string; def: EnemyDef; x: number; z: number; yaw: number; hp: number; maxHp: number; dead: boolean;
@@ -18,14 +18,33 @@ interface Heal { x: number; z: number; r: number; until: number; next: number; o
 interface Drop { id: number; item: ItemId; x: number; z: number }
 type Unit = Enemy | Player;
 
+/** Kabar akademi untuk chat global; disambungkan oleh sosial.ts. Kunci yang sama tidak diulang dalam waktu dekat. */
+export const siaran: { kabar: (teks: string, kunci: string) => void } = { kabar: () => {} };
+/** "Aria, Bima, dan Citra" */
+export const daftar = (n: string[]) => (n.length < 2 ? n[0] ?? '' : n.length === 2 ? n.join(' dan ') : n.slice(0, -1).join(', ') + ', dan ' + n.at(-1));
 let worldSeq = 0;
 const isEnemy = (u: Unit): u is Enemy => (u as Enemy).kind === 'e';
 const pick = <T>(a: T[]) => a[Math.floor(Math.random() * a.length)];
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
+/** Satu tempat: Mansion, Aula, ruang rekreasi (bersama), atau ekspedisi dan duel (khusus pesertanya). Timnya urusan party.ts. */
 export class World {
   seq = ++worldSeq;
-  party: Party; map: MapId; m: MapDef; mode: Mode; theme: HouseId;
+  /** Nama saluran soket untuk semua orang di tempat ini. */
+  id = 'tempat' + this.seq;
+  io: Server; map: MapId; m: MapDef; mode: Mode;
+  /** Asrama pemilik ruang rekreasi; null untuk tempat lain. */
+  rumah: HouseId | null; theme: HouseId;
+  /** Lebih dari 1 kalau tempat bersama ini penuh dan dibuka lagi. */
+  salinan = 1;
+  members: Player[] = []; penonton: Player[] = [];
+  /** Nomor tempat mulai. Di arena: genap tim Selatan, ganjil tim Utara, dan tidak berubah walau ada yang keluar. */
+  slot = new Map<Player, number>();
+  /** Susunan duel, untuk tajuk dan tanding ulang. */
+  tim: Player[][] = [];
+  ubah = new Set<Player>(); hapus = new Set<string>();
+  /** Setelah laga usai, semua dipulangkan pada waktu ini. */
+  tutupPada = 0; private tik = 0;
   t = 0; ids = 0;
   enemies: Enemy[] = []; projs: Proj[] = []; heals: Heal[] = []; drops: Drop[] = [];
   delayed: { at: number; fn: () => void }[] = [];
@@ -33,9 +52,9 @@ export class World {
   stage: StageDTO = { wave: 0, waves: 0, boss: null, text: '' };
   over = false; frozen = false; failAt = 0; score: [number, number] = [0, 0]; ptsGiven = new Map<string, number>();
 
-  constructor(party: Party, map: MapId, mode: Mode) {
-    this.party = party; this.map = map; this.m = MAPS[map]; this.mode = mode;
-    this.theme = party.host.p.house ?? 'pyrendor';
+  constructor(io: Server, map: MapId, mode: Mode, rumah: HouseId | null = null) {
+    this.io = io; this.map = map; this.m = MAPS[map]; this.mode = mode;
+    this.rumah = rumah; this.theme = rumah ?? 'pyrendor';
     if (map === '00_aula_akademi') for (const [x, z] of DUMMIES) this.addEnemy('boneka', x, z);
     if (mode === 'coop') {
       this.stage = { wave: 0, waves: WAVES[map]!.waves.length + 1, boss: null, text: 'Bersiap' };
@@ -44,18 +63,51 @@ export class World {
     if (mode === 'pvp') this.stage = { wave: 1, waves: 3, boss: null, text: 'Bersiap', score: this.score };
   }
 
-  placeAll() {
-    this.party.members.forEach((p, i) => p.spawn(this.map, i, this.mode === 'pvp'));
-    if (this.mode === 'pvp') {
-      this.stage.tajuk = this.tajuk();
-      this.startRound();
+  // ================= DATANG & PERGI =================
+  /** Titik kosong di sekitar (x, z): tidak menembus benda dan tidak menumpuk dengan orang lain. */
+  titikDekat(x: number, z: number, r0 = 1.5): [number, number] {
+    const q = Math.random() * 6.28;
+    for (let r = r0; r < r0 + 6; r += 0.8) for (let i = 0; i < 10; i++) {
+      const a = q + i * 0.628 + r, [px, pz] = collide(this.m, x + Math.sin(a) * r, z + Math.cos(a) * r, 0.5);
+      if (Math.hypot(px - x, pz - z) < r + 0.5 && !blocked(this.m, px, pz) && this.members.every(o => Math.hypot(o.s.x - px, o.s.z - pz) > 1.1)) return [px, pz];
     }
-    for (const p of this.party.members) p.send('world', this.dto(p));
+    return collide(this.m, x, z, 0.5);
   }
+  /** Tempat bersama: tersebar di sekitar gerbang. Laga: titik mulai masing-masing. */
+  masuk(p: Player, at: Titik | null = null, kabari = true) {
+    let n = 0; const dipakai = new Set(this.slot.values()); while (dipakai.has(n)) n++;
+    if (this.mode === 'hub') { const [x, z] = at ?? this.m.spawns[0], [a, b] = this.titikDekat(x, z, 0); at = [a, b, at?.[2]]; }
+    this.members.push(p); this.slot.set(p, n); p.world = this; p.menonton = false;
+    p.spawn(this.map, n, this.mode === 'pvp', at);
+    p.sock?.join(this.id); p.loadTill = Date.now() + 15_000;
+    this.hapus.delete(p.id); this.ubah.add(p);
+    if (kabari) p.send('world', this.dto(p));
+  }
+  /** Duduk di tribun: melihat laga tanpa ikut serta. */
+  duduk(p: Player) {
+    this.penonton.push(p); p.world = this; p.menonton = true; p.spawn(this.map, 0, false);
+    p.sock?.join(this.id); this.hitungPenonton(); p.send('world', this.dto(p));
+  }
+  hitungPenonton() { this.setStage({ penonton: this.penonton.length }); }
+  keluar(p: Player) {
+    p.sock?.leave(this.id);
+    if (this.penonton.includes(p)) { this.penonton = this.penonton.filter(o => o !== p); this.hitungPenonton(); return; }
+    this.members = this.members.filter(o => o !== p); this.slot.delete(p); this.ubah.delete(p); this.hapus.add(p.id);
+    for (const e of this.enemies) if (e.target === p) e.target = null;
+    this.projs = this.projs.filter(q => q.own !== p); for (const q of this.projs) if (q.to === p) q.to = null;
+    this.heals = this.heals.filter(h => h.own !== p);
+  }
+  /** Semua peserta laga sudah di tempat. */
+  mulai() {
+    if (this.mode === 'pvp') { this.stage.tajuk = this.tajuk(); this.startRound(); }
+    for (const p of this.members) p.send('world', this.dto(p));
+  }
+  /** Teman satu tim masih boleh menyusul selama boss belum muncul. */
+  get bisaSusul() { return this.mode === 'coop' && !this.over && this.stage.boss === null && this.members.length < 4; }
 
   tajuk(): string {
     const side = (t: number) => {
-      const hs = [...new Set(this.party.members.filter(p => p.s.team === t).map(p => HOUSES[p.p.house ?? 'pyrendor'].nama))];
+      const hs = [...new Set(this.members.filter(p => p.s.team === t).map(p => HOUSES[p.p.house ?? 'pyrendor'].nama))];
       return hs.join(' & ');
     };
     const a = side(0), b = side(1);
@@ -63,17 +115,17 @@ export class World {
   }
 
   dto(p: Player): WorldDTO {
-    return { seq: this.seq, map: this.map, mode: this.mode, theme: this.theme, stage: this.stage, drops: this.drops.map(d => [d.id, d.item, d.x, d.z]), you: [p.s.x, p.s.z, p.s.yaw] };
+    return { seq: this.seq, map: this.map, mode: this.mode, theme: this.theme, salinan: this.salinan, tonton: p.menonton, stage: this.stage, drops: this.drops.map(d => [d.id, d.item, d.x, d.z]), you: [p.s.x, p.s.z, p.s.yaw], warga: this.members.map(m => m.member()), titik: Object.fromEntries(this.members.map(m => [m.id, [r2(m.s.x), r2(m.s.z), r2(m.s.yaw)]])) };
   }
 
   after(sec: number, fn: () => void) { this.delayed.push({ at: this.t + sec, fn }); }
   setStage(s: Partial<StageDTO>) { Object.assign(this.stage, s); this.ev.push({ k: 'stage', s: { ...this.stage } }); }
-  get alive() { return this.party.members.filter(p => !p.s.down && p.sock); }
+  get alive() { return this.members.filter(p => !p.s.down && p.sock); }
 
   // ================= MUSUH =================
   addEnemy(type: string, x: number, z: number): Enemy {
     const def = ENEMIES[type];
-    const k = def.tier ? SCALING[Math.min(4, this.party.members.length)] : 1;
+    const k = def.tier ? SCALING[Math.min(4, this.members.length)] : 1;
     // Gerombolan biasa hanya ikut separuh penskalaan karena bisa diserang bergantian.
     const hp = Math.round(def.hp * (def.boss ? k : 1 + (k - 1) * 0.6));
     const e: Enemy = {
@@ -90,7 +142,7 @@ export class World {
     for (let i = 0; i < 20; i++) {
       const a = Math.random() * Math.PI * 2, r = 7 + Math.random() * 6;
       const q = collide(this.m, Math.cos(a) * r, Math.sin(a) * r - 3, 1);
-      if (this.party.members.every(p => Math.hypot(p.s.x - q[0], p.s.z - q[1]) > 7)) return q;
+      if (this.members.every(p => Math.hypot(p.s.x - q[0], p.s.z - q[1]) > 7)) return q;
     }
     return this.m.boss ?? [0, 0];
   }
@@ -101,7 +153,7 @@ export class World {
     const n = this.stage.wave;
     if (n < w.waves.length) {
       const list = [...w.waves[n]];
-      const extra = Math.floor((this.party.members.length - 1) * 1);
+      const extra = Math.floor((this.members.length - 1) * 1);
       for (let i = 0; i < extra; i++) list.push(pick(w.waves[n]));
       for (const t of list) this.addEnemy(t, ...this.spawnPoint());
       this.setStage({ wave: n + 1, boss: null, text: `Gelombang ${n + 1}` });
@@ -109,6 +161,7 @@ export class World {
       const b = this.addEnemy(w.boss, ...this.m.boss!);
       b.cds = b.cds.map((_, i) => this.t + 2 + i * 1.1);
       this.setStage({ wave: n + 1, boss: b.id, text: b.def.nama });
+      for (const p of this.members) p.party.dirty = true; // tidak bisa disusul lagi
     }
   }
 
@@ -129,7 +182,7 @@ export class World {
   killEnemy(e: Enemy) {
     e.dead = true;
     this.ev.push({ k: 'die', id: e.id, type: e.type, x: r2(e.x), z: r2(e.z) });
-    for (const p of this.party.members) {
+    for (const p of this.members) {
       if (!p.sock) continue;
       if (!e.def.boss) { p.addXp(e.def.xp); }
       p.quest('kill', this.m.tier);
@@ -138,7 +191,7 @@ export class World {
     if (e.def.boss) {
       for (const o of this.enemies) if (!o.dead) { o.dead = true; this.ev.push({ k: 'die', id: o.id, type: o.type, x: r2(o.x), z: r2(o.z) }); }
       this.projs = this.projs.filter(q => q.own);
-      this.over = true;
+      this.usai();
       this.after(2.4, () => this.victory());
     } else if (this.enemies.every(o => o.dead)) {
       this.setStage({ text: 'Gelombang bersih' });
@@ -189,7 +242,7 @@ export class World {
 
   // ================= MANTRA =================
   foes(p: Player): Unit[] {
-    if (this.mode === 'pvp') return this.party.members.filter(o => o.s.team !== p.s.team && !o.s.down);
+    if (this.mode === 'pvp') return this.members.includes(p) ? this.members.filter(o => o.s.team !== p.s.team && !o.s.down) : [];
     return this.enemies.filter(e => !e.dead);
   }
   pos(u: Unit): [number, number, number] { return isEnemy(u) ? [u.x, u.z, u.def.r] : [u.s.x, u.s.z, 0.45]; }
@@ -342,6 +395,8 @@ export class World {
 
   // ================= TICK =================
   step(dt: number) {
+    // Gelombang & ronde baru berjalan setelah semua peserta selesai memuat map.
+    if (this.mode !== 'hub' && this.t === 0 && this.members.some(m => m.loading)) { this.broadcast(); return; }
     this.t += dt;
     const due = this.delayed.filter(d => d.at <= this.t);
     if (due.length) { this.delayed = this.delayed.filter(d => d.at > this.t); for (const d of due) d.fn(); }
@@ -351,7 +406,7 @@ export class World {
     this.stepProjs(dt);
     for (const h of this.heals) if (this.t >= h.next) {
       h.next = this.t + 0.5;
-      for (const p of this.party.members) if (p.s.team === h.own.s.team && Math.hypot(p.s.x - h.x, p.s.z - h.z) < h.r) this.heal(p, h.amt);
+      for (const p of this.members) if (p.s.team === h.own.s.team && Math.hypot(p.s.x - h.x, p.s.z - h.z) < h.r) this.heal(p, h.amt);
     }
     this.heals = this.heals.filter(h => h.until > this.t);
     this.stepDrops();
@@ -368,11 +423,11 @@ export class World {
   }
 
   stepPlayers(dt: number) {
-    for (const p of this.party.members) {
+    for (const p of this.members) {
       const s = p.s;
       if (s.down) {
         if (this.mode !== 'coop') continue;
-        const helper = this.party.members.find(o => o !== p && !o.s.down && o.sock && Math.hypot(o.s.x - s.x, o.s.z - s.z) < REVIVE_RANGE);
+        const helper = this.members.find(o => o !== p && !o.s.down && o.sock && Math.hypot(o.s.x - s.x, o.s.z - s.z) < REVIVE_RANGE);
         const bloom = this.heals.some(h => Math.hypot(s.x - h.x, s.z - h.z) < h.r);
         if (helper) {
           s.rev += (dt / REVIVE_TIME) * (bloom ? 2 : 1);
@@ -410,9 +465,9 @@ export class World {
     const opts = e.def.atk.map((a, i) => ({ a, i })).filter(({ a, i }) => e.cds[i] <= this.t && d <= a.range + e.def.r && (a.phase ?? 0) <= e.phase);
     if (opts.length) {
       const { a, i } = pick(opts);
-      e.cds[i] = this.t + a.cd * (0.85 + Math.random() * 0.3) * (e.phase === 2 ? 0.8 : 1) * ATK_GAP[Math.min(4, this.party.members.length)];
+      e.cds[i] = this.t + a.cd * (0.85 + Math.random() * 0.3) * (e.phase === 2 ? 0.8 : 1) * ATK_GAP[Math.min(4, this.members.length)];
       // Jeda napas antar-serangan supaya boss tidak merapal beruntun ke satu orang.
-      if (e.def.boss) for (let j = 0; j < e.cds.length; j++) e.cds[j] = Math.max(e.cds[j], this.t + a.wind + ATK_GAP[Math.min(4, this.party.members.length)] * 0.9);
+      if (e.def.boss) for (let j = 0; j < e.cds.length; j++) e.cds[j] = Math.max(e.cds[j], this.t + a.wind + ATK_GAP[Math.min(4, this.members.length)] * 0.9);
       this.windup(e, a, tp.x, tp.z);
       return;
     }
@@ -482,7 +537,7 @@ export class World {
       const [x, z] = this.spawnPoint();
       e.x = x; e.z = z; this.ev.push({ k: 'dash', id: e.id, x: r2(x), z: r2(z) });
     } else {
-      for (const p of this.party.members) if (e.zones.some(q => inZone(q, p.s.x, p.s.z))) this.hurtPlayer(p, a.dmg, { clang: a.clang, burn: a.burn });
+      for (const p of this.members) if (e.zones.some(q => inZone(q, p.s.x, p.s.z))) this.hurtPlayer(p, a.dmg, { clang: a.clang, burn: a.burn });
       if (a.k === 'lunge') { const q = e.zones[0] as Extract<Zone, { k: 'line' }>; e.vT = 0.24; e.vx = (Math.sin(q.a) * (q.len - 1)) / 0.24; e.vz = (Math.cos(q.a) * (q.len - 1)) / 0.24; }
     }
     e.zones = []; e.atk = null;
@@ -506,7 +561,7 @@ export class World {
       const sub = Math.max(1, Math.ceil((Math.hypot(q.vx, q.vz) * dt) / 0.5));
       for (let i = 0; i < sub && q.ttl > 0; i++) {
         q.x += (q.vx * dt) / sub; q.z += (q.vz * dt) / sub;
-        const us: Unit[] = q.own ? this.foes(q.own) : this.party.members.filter(p => !p.s.down);
+        const us: Unit[] = q.own ? this.foes(q.own) : this.members.filter(p => !p.s.down);
         const u = us.find(o => { const [x, z, r] = this.pos(o); return Math.hypot(x - q.x, z - q.z) < r + q.r + 0.15; });
         if (u && !isEnemy(u) && u.s.inv > this.t) continue;
         if (u || blocked(this.m, q.x, q.z)) { q.ttl = 0; this.impact(q, u ?? null); }
@@ -537,22 +592,24 @@ export class World {
       this.drops.splice(this.drops.indexOf(d), 1);
       this.ev.push({ k: 'take', id: d.id, by: by.id });
       // Semua anggota tim yang tersambung ikut mendapat barangnya.
-      for (const p of this.party.members) if (p.sock) p.addItem(d.item);
+      for (const p of this.members) if (p.sock) p.addItem(d.item);
     }
   }
 
   // ================= AKHIR LAGA =================
+  /** Laga berakhir. Tim yang melihat dari luar ikut dikabari, supaya tombol Susul dan keterangan tempatnya tidak basi. */
+  usai() { this.over = true; for (const p of this.members) p.party.dirty = true; }
   checkEnd() {
     if (this.over || this.frozen) return;
     if (this.mode === 'coop') {
-      const on = this.party.members.filter(p => p.sock);
+      const on = this.members.filter(p => p.sock);
       if (on.length && on.every(p => p.s.down)) {
         if (!this.failAt) this.failAt = this.t + (on.some(p => p.p.items.phoenix_tear > 0 && p.p.slots.includes('phoenix_tear')) ? 6 : 1.8);
-        if (this.t >= this.failAt) { this.over = true; for (const p of on) this.result(p, { win: false }); }
+        if (this.t >= this.failAt) { this.usai(); this.tutupPada = this.t + 90; for (const p of on) this.result(p, { win: false }); }
       }
     } else if (this.mode === 'pvp') {
-      const up = [0, 1].map(t => this.party.members.some(p => p.s.team === t && !p.s.down));
-      const has = [0, 1].map(t => this.party.members.some(p => p.s.team === t));
+      const up = [0, 1].map(t => this.members.some(p => p.s.team === t && !p.s.down));
+      const has = [0, 1].map(t => this.members.some(p => p.s.team === t));
       if (!has[0] || !has[1]) return this.duelEnd(has[0] ? 0 : 1);
       if (up[0] && up[1]) return;
       const w = up[0] ? 0 : 1;
@@ -565,7 +622,7 @@ export class World {
 
   startRound() {
     this.frozen = true;
-    this.party.members.forEach((p, i) => { p.spawn(this.map, i, true); p.send('pos', [p.s.x, p.s.z, p.s.yaw]); });
+    for (const p of this.members) { p.spawn(this.map, this.slot.get(p)!, true); p.send('pos', [p.s.x, p.s.z, p.s.yaw]); }
     this.projs = []; this.heals = [];
     this.setStage({ text: `Ronde ${this.stage.wave}`, score: this.score });
     this.after(3, () => { this.frozen = false; this.setStage({ text: 'Mulai!' }); });
@@ -577,8 +634,12 @@ export class World {
 
   duelEnd(w: number) {
     if (this.over) return;
-    this.over = true;
-    for (const p of this.party.members) {
+    this.usai(); this.tutupPada = this.t + 15; this.setStage({ text: 'Duel selesai', score: this.score });
+    for (const p of this.tim.flat()) p.duelTadi = this.tim;
+    const [m, k] = [w, 1 - w].map(t => daftar((this.tim[t] ?? []).map(p => p.name))), [a, b] = [this.score[w], this.score[1 - w]];
+    if (m && k) siaran.kabar(a >= 2 ? `${m} menang duel ${a}-${b} melawan ${k}.` : `${m} memenangkan duel melawan ${k}.`, [m, k].sort().join());
+    for (const p of this.penonton) p.toast(`${m} menang. Kamu kembali otomatis dalam 15 detik.`, 'baik');
+    for (const p of this.members) {
       const win = p.s.team === w, d = p.daily();
       // Batasi poin duel per hari supaya tidak bisa dipanen berdua.
       const pts = win && d.duelPts < 100 ? 20 : 0;
@@ -588,13 +649,17 @@ export class World {
       if (win) { p.p.stats.duelWin++; p.title('duelis'); }
       this.result(p, { win, xp: 0, ink, points: pts, tajuk: this.stage.tajuk, score: this.score });
     }
+    // laga usai: yang tumbang berdiri lagi dan semua bebas bergerak sampai dipulangkan
+    this.frozen = false; for (const p of this.members) if (p.s.down) this.up(p, 1);
   }
 
   victory() {
-    const tier = this.m.tier, loot = LOOT[tier], on = this.party.members.filter(p => p.sock);
+    const tier = this.m.tier, loot = LOOT[tier], on = this.members.filter(p => p.sock);
     const houses = new Set(on.map(p => p.p.house));
     const alliance = tier === 4 && on.length >= 3 && houses.size >= 3;
-    const bossXp = ENEMIES[WAVES[this.map]!.boss].xp;
+    const boss = ENEMIES[WAVES[this.map]!.boss], bossXp = boss.xp;
+    this.tutupPada = this.t + 90;
+    if (on.length) siaran.kabar(`${daftar(on.map(p => p.name))} mengalahkan ${boss.nama}${tier === 4 ? '!' : ' di ' + this.m.nama + '.'}`, on.map(p => p.id).sort().join() + tier);
     for (const p of on) {
       const first = p.p.cleared < tier && EXPEDITIONS.indexOf(this.map) === p.p.cleared;
       const gear: string[] = [];
@@ -622,12 +687,13 @@ export class World {
     }
   }
 
-  onLeave(_p: Player) { for (const e of this.enemies) e.target = null; }
-
   // ================= KIRIM =================
   broadcast() {
-    const t = this.t;
-    const p: PRow[] = this.party.members.map(({ id, sock, s }) => [
+    const t = this.t, ke = this.io.to(this.id);
+    if (this.ubah.size || this.hapus.size) { ke.emit('warga', { ubah: [...this.ubah].map(p => p.member()), hapus: [...this.hapus] } satisfies WargaDTO); this.ubah.clear(); this.hapus.clear(); }
+    if (this.ev.length) { ke.emit('ev', { q: this.seq, e: this.ev }); this.ev = []; }
+    if (this.mode === 'hub' && ++this.tik % 2) return; // tempat bersama cukup 10 kali per detik
+    const p: PRow[] = this.members.map(({ id, sock, s }) => [
       id, r2(s.x), r2(s.z), r2(s.yaw), Math.ceil(s.hp), s.maxHp, Math.floor(s.mp),
       (s.down ? F.down : 0) | (s.shield > 0 && s.shieldT > t ? F.shield : 0) | (s.slowT > t ? F.slow : 0) | (s.bindT > t ? F.bind : 0) | (s.burnT > t ? F.burn : 0) |
       (s.poisonT > t ? F.poison : 0) | (sock ? 0 : F.off) | (s.inv > t ? F.inv : 0) | (s.wardT > t ? F.ward : 0) | (s.moving && Date.now() - s.lastMv < 400 ? F.moving : 0),
@@ -636,7 +702,6 @@ export class World {
     const e: ERow[] = this.enemies.map(o => [o.id, o.type, r2(o.x), r2(o.z), r2(o.yaw), Math.ceil(o.hp), o.maxHp, o.st,
       (o.slowT > t ? F.slow : 0) | (o.bindT > t ? F.bind : 0) | (o.burnT > t ? F.burn : 0) | (o.poisonT > t ? F.poison : 0)]);
     const b: BRow[] = this.projs.map(q => [q.id, q.kind, r2(q.x), r2(q.z), r2(q.vx), r2(q.vz)]);
-    if (this.ev.length) { this.party.emit('ev', { q: this.seq, e: this.ev }); this.ev = []; }
-    this.party.io.to(this.party.id).volatile.emit('s', { t: r2(t), p, e, b });
+    this.io.to(this.id).volatile.emit('s', { t: r2(t), p, e, b });
   }
 }

@@ -22,14 +22,14 @@ export function ask<T = object>(ev: string, d?: unknown): Promise<T> {
   });
 }
 
-const EVENTS = ['profile', 'party', 'world', 's', 'ev', 'cds', 'fail', 'toast', 'unlock', 'title', 'tutdone', 'result', 'pos'];
+const EVENTS = ['profile', 'party', 'world', 'warga', 's', 'ev', 'cds', 'fail', 'toast', 'unlock', 'title', 'tutdone', 'result', 'pos', 'jumlah', 'kartu', 'kartu:hapus', 'tunggu', 'tunggu:hapus', 'chat', 'teman'];
 export function connect(): Promise<void> {
   sock?.disconnect();
   return new Promise((ok, no) => {
     const s = (sock = io({ auth: { token: S.token }, transports: ['websocket', 'polling'], reconnectionDelay: 500, reconnectionDelayMax: 3000 }));
     let first = true;
     s.on('welcome', d => {
-      Object.assign(S, { p: d.profile, party: d.party, cup: d.cup }); emit('cds', d.cds); emit('welcome', d); emit('world', d.world); emit('net', 'on');
+      Object.assign(S, { p: d.profile, party: d.party, cup: d.cup, jumlah: d.jumlah, teman: new Set(d.teman) }); emit('cds', d.cds); emit('welcome', d); emit('world', d.world); emit('net', 'on');
       if (first) { first = false; ok(); }
     });
     for (const e of EVENTS) s.on(e, d => emit(e, d));

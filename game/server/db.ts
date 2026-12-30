@@ -6,7 +6,7 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { DEFAULT_EQUIP, DEFAULT_LOOK, DEFAULT_OWNED, HOUSE_IDS, type HouseId } from '../shared/data.ts';
 import { LUMEN_TEMPLATE } from '../shared/gesture.ts';
-import type { CupDTO, Profile } from '../shared/protocol.ts';
+import type { CupDTO, Profile, SiapaDTO } from '../shared/protocol.ts';
 
 export const GUEST_TTL = 5 * 60_000;
 const DAY = 86_400_000;
@@ -17,6 +17,7 @@ if (!mem) mkdirSync(dir, { recursive: true });
 const db = new DatabaseSync(mem ? ':memory:' : path.join(dir, 'velmoria.db'));
 db.exec(`
   PRAGMA journal_mode = WAL;
+  PRAGMA synchronous = NORMAL;
   CREATE TABLE IF NOT EXISTS accounts (
     id TEXT PRIMARY KEY, username TEXT UNIQUE COLLATE NOCASE, password_hash TEXT, recovery_hash TEXT,
     is_guest INTEGER NOT NULL, guest_expires_at INTEGER, house_id TEXT, level INTEGER, xp INTEGER,
@@ -24,6 +25,14 @@ db.exec(`
   );
   CREATE TABLE IF NOT EXISTS house_cup_weekly (
     week_key TEXT, house_id TEXT, total_points INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (week_key, house_id)
+  );
+  CREATE TABLE IF NOT EXISTS friends (
+    a TEXT NOT NULL, b TEXT NOT NULL, jadi INTEGER NOT NULL DEFAULT 0, dibuat INTEGER NOT NULL, PRIMARY KEY (a, b)
+  );
+  CREATE INDEX IF NOT EXISTS friends_b ON friends (b);
+  CREATE TABLE IF NOT EXISTS reports (
+    id INTEGER PRIMARY KEY, dibuat INTEGER NOT NULL, pelapor TEXT NOT NULL, pelapor_nama TEXT NOT NULL,
+    terlapor TEXT NOT NULL, terlapor_nama TEXT NOT NULL, alasan TEXT NOT NULL, chat_json TEXT NOT NULL
   );
 `);
 
@@ -50,7 +59,7 @@ function newProfile(id: string, name: string): Profile {
     items: { crimson_elixir: 2, aether_draught: 1 }, slots: ['crimson_elixir', 'aether_draught', null],
     quests: {}, cleared: 0, tut: 0, titles: ['murid_baru'], title: 'murid_baru',
     stats: { perfect: 0, revive: 0, duelWin: 0, boss: 0 }, daily: freshDaily(),
-    level: 1, xp: 0, ink: 40, pending: 0, houseMoves: 0,
+    level: 1, xp: 0, ink: 40, pending: 0, houseMoves: 0, sosial: { undang: 'semua', bisu: [] },
   };
 }
 
@@ -72,7 +81,9 @@ export function loadProfile(id: string): Profile | null {
   const r = qGet.get(id) as Row | undefined;
   if (!r) return null;
   if (r.is_guest && (r.guest_expires_at ?? 0) < Date.now()) return null;
-  return JSON.parse(r.data_json) as Profile;
+  const p = JSON.parse(r.data_json) as Profile;
+  p.sosial ??= { undang: 'semua', bisu: [] }; // akun yang dibuat sebelum ada dunia bersama
+  return p;
 }
 export function createGuest(name: string): Profile {
   const p = newProfile(randomUUID(), name);
@@ -126,3 +137,30 @@ export function cup(): CupDTO {
   const top = HOUSE_IDS.reduce((a, b) => (last[b] > last[a] ? b : a));
   return { week: weekKey(), endsAt: weekEnd(), points: cupOf(weekKey()), lastWinner: last[top] > 0 ? top : null };
 }
+
+// ---------- Pertemanan & laporan ----------
+/** Satu baris per pasangan: a yang meminta, b yang diminta, jadi = 1 kalau sudah diterima. */
+export const TEMAN_MAKS = 100;
+const qTeman = db.prepare('SELECT b AS id FROM friends WHERE a = ? AND jadi = 1 UNION SELECT a AS id FROM friends WHERE b = ? AND jadi = 1');
+const qMinta = db.prepare('SELECT a AS id FROM friends WHERE b = ? AND jadi = 0 ORDER BY dibuat DESC LIMIT 50');
+const qPasang = db.prepare('SELECT a, b, jadi FROM friends WHERE (a = ? AND b = ?) OR (a = ? AND b = ?)');
+const qMintaBaru = db.prepare('INSERT OR IGNORE INTO friends (a, b, jadi, dibuat) VALUES (?,?,0,?)');
+const qJadi = db.prepare('UPDATE friends SET jadi = 1 WHERE a = ? AND b = ?');
+const qPutus = db.prepare('DELETE FROM friends WHERE (a = ? AND b = ?) OR (a = ? AND b = ?)');
+const qSiapa = db.prepare("SELECT id, json_extract(data_json, '$.name') AS name, house_id AS house, level FROM accounts WHERE id = ?");
+const ids = (r: unknown) => (r as { id: string }[]).map(x => x.id);
+export const temanDari = (id: string) => ids(qTeman.all(id, id));
+export const permintaan = (id: string) => ids(qMinta.all(id));
+export const siapaIni = (id: string) => { const r = qSiapa.get(id) as unknown as SiapaDTO | undefined; return r ? { id: r.id, name: r.name, house: r.house, level: r.level } : null; };
+export function mintaTeman(a: string, b: string): 'jadi' | 'sudah' | 'menunggu' | 'terkirim' {
+  const r = qPasang.get(a, b, b, a) as { a: string; jadi: number } | undefined;
+  if (r?.jadi) return 'sudah';
+  if (r?.a === a) return 'menunggu';
+  if (r) { qJadi.run(b, a); return 'jadi'; } // keduanya sama-sama meminta
+  qMintaBaru.run(a, b, Date.now()); return 'terkirim';
+}
+export const terimaTeman = (dari: string, untuk: string) => qJadi.run(dari, untuk).changes > 0;
+export const putusTeman = (a: string, b: string) => { qPutus.run(a, b, b, a); };
+
+const qLapor = db.prepare('INSERT INTO reports (dibuat, pelapor, pelapor_nama, terlapor, terlapor_nama, alasan, chat_json) VALUES (?,?,?,?,?,?,?)');
+export const simpanLaporan = (oleh: SiapaDTO, t: SiapaDTO, alasan: string, chat: string[]) => { qLapor.run(Date.now(), oleh.id, oleh.name, t.id, t.name, alasan, JSON.stringify(chat)); };

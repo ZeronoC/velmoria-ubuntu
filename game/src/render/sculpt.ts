@@ -216,6 +216,9 @@ export function lineMat(map: THREE.Texture): THREE.MeshBasicMaterial {
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 aLine; varying float vHalus;')
       .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = aLine.xyz;')
       .replace('#include <project_vertex>', `vec4 mvPosition = modelViewMatrix * vec4( transformed, 1.0 );
+        #ifndef USE_SKINNING
+        vec3 objectNormal = aLine.xyz; // three hanya menyiapkannya untuk objek bertulang
+        #endif
         vec3 ln = normalize( normalMatrix * objectNormal ); vHalus = step( aLine.w, -0.002 ); float lw = abs( aLine.w ) * 2.0 * clamp( -mvPosition.z * 0.0013, 0.0034, 0.022 );
         mvPosition.xyz += ln * lw; mvPosition.z -= lw * 0.35; gl_Position = projectionMatrix * mvPosition;`);
     s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vHalus;').replace('#include <opaque_fragment>', 'outgoingLight = mix( diffuseColor.rgb * 0.17 / ( 1.0 + 6.0 * dot( diffuseColor.rgb, vec3( 0.3, 0.6, 0.1 ) ) ), diffuseColor.rgb * vec3( 0.2, 0.17, 0.19 ), vHalus ) + vec3( 0.0032, 0.0016, 0.0022 );\n' + UNTONE + '\n#include <opaque_fragment>');

@@ -7,7 +7,8 @@ import type { Rig } from './render/wizard.ts';
 import { Engine } from './render/engine.ts';
 import { MAPS, type MapId } from '../shared/maps.ts';
 import { loadArt } from './render/karya.ts';
-await loadArt();
+import { muatModel } from './render/model.ts';
+await loadArt(); if (!new URLSearchParams(location.search).has('rakitan')) await muatModel();
 const q = new URLSearchParams(location.search), set = q.get('set') ?? 'murid', g = q.get('gerak');
 const mapId = q.get('map') as MapId | null;
 const banding = q.get('banding');
@@ -18,7 +19,7 @@ if (banding) { // potret tegak lurus depan/samping/belakang pada skala gambar ko
   const Z = Number(q.get('z') ?? 1), r = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); r.setPixelRatio(1); r.setSize(innerWidth, innerHeight); document.body.append(r.domElement); r.toneMapping = THREE.NeutralToneMapping; r.toneMappingExposure = 1; r.setScissorTest(true); r.shadowMap.enabled = true;
   const s = new THREE.Scene(); s.background = new THREE.Color(q.get('latar') ?? '#8f8a82'); s.add(new THREE.HemisphereLight('#fff6ea', '#a89aa8', 1.75)); const d = new THREE.DirectionalLight('#fff4e4', 2.1); s.add(d, d.target, rig.root);
   const g = q.get('gerak'), sudut = (q.get('sudut') ?? '0,90,180').split(',').map(Number), cy = Number(q.get('y') ?? 380), U = 1.95 / 640, w = innerWidth / sudut.length, hh = (innerHeight / Z) * U / 2, ww = (w / Z) * U / 2, cam = new THREE.OrthographicCamera(-ww, ww, hh, -hh, 0.01, 40);
-  const st = { speed: g === 'lari' ? 6 : 0, down: g === 'pingsan', cast: 0, swing: 0, wind: g === 'ancang' ? 1 : 0, hurt: 0, dash: 0, win: g === 'menang' }, T = Number(q.get('t') ?? 1.2); let t = 0;
+  const st = { speed: g === 'lari' ? 6 : 0, down: g === 'pingsan', cast: 0, swing: 0, wind: g === 'ancang' ? 1 : 0, hurt: 0, dash: 0, win: g === 'menang', siaga: q.has('siaga') }, T = Number(q.get('t') ?? 1.2); let t = 0;
   while (t < T) { if (g === 'rapal') st.cast = 1 - ((T - t) < 0.3 ? 0.3 - (T - t) : 0) / 0.6; if (g === 'lari') rig.root.position.z += 6 / 60; rig.update(1 / 60, t, st); t += 1 / 60; }
   const cx = Number(q.get('x') ?? 0) * U, y = (700 - cy) * U, o = rig.root.position;
   sudut.forEach((a, i) => { const A = (a * Math.PI) / 180, dx = Math.sin(A), dz = Math.cos(A), rx = Math.cos(A), rz = -Math.sin(A); const J = 5.4 / Math.max(1, Z * 0.55); /* garis tepi mengikuti jarak kamera seperti di game */ cam.position.set(o.x + dx * J + rx * cx, y, o.z + dz * J + rz * cx); cam.lookAt(o.x + rx * cx, y, o.z + rz * cx); d.position.set(o.x + dx * 5 - rx * 3, 7, o.z + dz * 5 - rz * 3); d.target.position.set(o.x, 1, o.z); r.setViewport(i * w, 0, w, innerHeight); r.setScissor(i * w, 0, w, innerHeight); r.render(s, cam); });

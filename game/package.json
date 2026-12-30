@@ -9,7 +9,8 @@
     "start": "node server/index.ts",
     "test": "node --test \"test/*.test.ts\"",
     "check": "tsc --noEmit",
-    "musik": "node tools/musik.mjs"
+    "musik": "node tools/musik.mjs",
+    "model": "node tools/model.mjs"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
